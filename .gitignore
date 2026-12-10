@@ -1,7 +1,10 @@
 .env
-user_config/
 venv/
-workflow.docx
-models_test.docx
+docs/workflow.docx
+docs/models_test.docx
 __pycache__/
-clg_synopsis.docx
+docs/clg_synopsis.docx
+
+data/candidate_profile.json
+data/temp_resume.json
+data/temp_resume.pdf
