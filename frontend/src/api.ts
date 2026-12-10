@@ -5,7 +5,6 @@
 
 import type {
   HealthResponse,
-  RunListResponse,
   RunResponse,
   StartRunInput,
 } from './types'
@@ -66,9 +65,6 @@ export const api = {
 
   /** GET /applications/{id} — one run with its full progress log. */
   getRun: (id: string) => request<RunResponse>(`/applications/${id}`),
-
-  /** GET /applications — every run started since backend start. */
-  listRuns: () => request<RunListResponse>('/applications'),
 
   /** POST /applications/{id}/resume — continue after manual work. */
   resumeRun: (id: string) =>

@@ -1,4 +1,4 @@
-"""FastAPI entry point — Step 1 (skeleton) + Step 8 (wiring).
+"""FastAPI entry point.
 
 Runs the automation as a backend service. One application run = one
 session in the store = one background thread with a visible Chrome

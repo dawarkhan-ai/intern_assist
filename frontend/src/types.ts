@@ -45,10 +45,6 @@ export interface RunResponse {
   session: Run
 }
 
-export interface RunListResponse {
-  sessions: Run[]
-}
-
 export interface HealthResponse {
   status: string
   app: string

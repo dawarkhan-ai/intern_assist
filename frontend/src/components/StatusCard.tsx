@@ -1,19 +1,12 @@
 import { isTerminal, STATUS_LABELS } from '../types'
 import type { Run } from '../types'
+import { formatTime } from '../lib/format'
 
 interface StatusCardProps {
   run: Run
   isCancelling: boolean
   onCancel: () => void
   onDismiss: () => void
-}
-
-function formatTime(iso: string): string {
-  try {
-    return new Date(iso).toLocaleTimeString()
-  } catch {
-    return iso
-  }
 }
 
 /** Status badge, run details, eligibility verdict, cancel action. */
@@ -57,7 +50,7 @@ export default function StatusCard({
       </p>
       <p className="run-message">{run.last_message}</p>
 
-      {run.result?.eligible !== undefined && run.result !== null && (
+      {run.result?.eligible !== undefined && (
         <div className="verdict-row">
           {eligible === true && <span className="verdict verdict-ok">Eligible — applying</span>}
           {eligible === false && (

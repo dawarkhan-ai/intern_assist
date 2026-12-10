@@ -1,15 +1,13 @@
-"""Logging setup — Step 6.
+"""Logging setup.
 
-Every module used to configure logging on its own (the old runner.py
-called ``logging.basicConfig`` at import time). Centralising it here
-gives one consistent format, one place to change the level (``LOG_LEVEL``
-in ``.env``) and optional file output.
+One central configuration for the whole app: a consistent format, one
+place to change the level (``LOG_LEVEL`` in ``.env``) and optional file
+output.
 """
 
 import logging
 import sys
 
-# Same line format the old runner.py used, plus the logger name.
 LOG_FORMAT = "%(asctime)s %(levelname)-7s %(name)s %(message)s"
 DATE_FORMAT = "%H:%M:%S"
 

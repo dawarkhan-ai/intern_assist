@@ -1,17 +1,10 @@
 import { useEffect, useRef } from 'react'
 import type { RunEvent } from '../types'
+import { formatTime } from '../lib/format'
 
 interface LogsPanelProps {
   events: RunEvent[]
   isLive: boolean
-}
-
-function formatTime(iso: string): string {
-  try {
-    return new Date(iso).toLocaleTimeString()
-  } catch {
-    return iso
-  }
 }
 
 /** Progress log from the backend session, auto-scrolled to the newest entry. */

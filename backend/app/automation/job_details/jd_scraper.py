@@ -88,7 +88,7 @@ SCRAPE_JS = r"""
     };
 
     // 9. Visible clickable elements extraction
-    //    FIX-5: also capture input[type="button"], not just submit.
+    // Also capture input[type="button"], not just submit.
     const raw_actions = Array.from(
         document.querySelectorAll(
             'a[href], button, input[type="submit"], input[type="button"], [role="button"]'
@@ -115,7 +115,7 @@ SCRAPE_JS = r"""
             url: el.tagName === 'A' ? el.href : null,
             id: el.id || null,
             aria_label: el.getAttribute('aria-label'),
-            // FIX-5: respect aria-disabled as well as the disabled property
+            // Respect aria-disabled as well as the disabled property
             enabled: !el.disabled && el.getAttribute('aria-disabled') !== 'true',
             location: {
                 x: Math.round(rect.x),
@@ -125,10 +125,10 @@ SCRAPE_JS = r"""
             }
         };
     });
-    // NOTE: no text-length filter here — FIX-8 relies on seeing icon-only
+    // NOTE: no text-length filter here — parsing relies on seeing icon-only
     // anchors (empty text, apply href); text matching happens in parse().
 
-    // 11. FIX-4: JSON-LD JobPosting extraction (structured, most reliable source)
+    // 11. JSON-LD JobPosting extraction (structured, most reliable source)
     const jsonld_postings = [];
     document.querySelectorAll('script[type="application/ld+json"]').forEach(s => {
         let parsed;
@@ -178,10 +178,10 @@ SCRAPE_JS = r"""
     return {
         page_title: document.title,
         page_url: location.href,
-        captured_at: new Date().toISOString(),   // FIX-3
+        captured_at: new Date().toISOString(),
         main_html: main.innerHTML,
         raw_actions,
-        jsonld_postings                          // FIX-4
+        jsonld_postings
     };
 }
 """
@@ -197,7 +197,7 @@ def jd_scrap(page):
     """
     raw_data = page.evaluate(SCRAPE_JS)
 
-    # FIX-7: basic sanity guard on the capture itself
+    # Basic sanity guard on the capture itself
     if not raw_data or not raw_data.get("main_html"):
         raise ValueError(
             f"scrape(): empty capture from {page.url!r} "

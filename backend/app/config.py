@@ -1,4 +1,4 @@
-"""Application configuration — Step 1.
+"""Application configuration.
 
 Reads everything from the ``.env`` file at the backend root so the
 same code runs unchanged on a laptop, a server or CI. Every module

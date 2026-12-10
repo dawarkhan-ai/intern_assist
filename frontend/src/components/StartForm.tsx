@@ -25,7 +25,7 @@ export default function StartForm({ isStarting, error, onSubmit }: StartFormProp
       <form className="start-form" onSubmit={handleSubmit}>
         <input
           className="start-input"
-          type="url"
+          type="text"
           inputMode="url"
           placeholder="https://example.com/job/123  — paste the job or internship page URL"
           aria-label="Job URL"

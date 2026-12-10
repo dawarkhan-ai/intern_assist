@@ -1,0 +1,28 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# --- Backend runtime data (personal — never commit) ---
+backend/data/
+
+# --- Environment configuration (copy .env.example instead) ---
+.env
+backend/.env
+frontend/.env
+frontend/.env.*.local
+
+# --- Node / frontend ---
+node_modules/
+dist/
+dist-ssr/
+*.local
+*.log
+npm-debug.log*
+
+# --- Editors / OS ---
+.idea/
+.vscode/
+.DS_Store

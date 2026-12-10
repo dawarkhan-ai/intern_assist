@@ -1,5 +1,6 @@
 import { API_URL } from './api'
 import { useRun } from './hooks/useRun'
+import { isTerminal } from './types'
 import LogsPanel from './components/LogsPanel'
 import StartForm from './components/StartForm'
 import StatusCard from './components/StatusCard'
@@ -8,7 +9,7 @@ import WaitingBanner from './components/WaitingBanner'
 export default function App() {
   const {
     run,
-    isFetching,
+    isLoading,
     pollError,
     health,
     start,
@@ -52,11 +53,16 @@ export default function App() {
 
         {pollError && (
           <div className="card error-card" role="alert">
-            <strong>Cannot load this run.</strong> {pollError.message}
+            <p>
+              <strong>Cannot load this run.</strong> {pollError.message}
+            </p>
+            <button className="btn btn-ghost" onClick={dismiss}>
+              Forget this run
+            </button>
           </div>
         )}
 
-        {!run && !pollError && (
+        {!run && !pollError && !isLoading && (
           <div className="card placeholder-card">
             <p>
               Paste a job URL above and press <strong>Start</strong>. The
@@ -84,7 +90,11 @@ export default function App() {
               onCancel={() => cancel.mutate()}
               onDismiss={dismiss}
             />
-            <LogsPanel events={run.events} isLive={!pollError && isFetching} />
+            {/* Polling continues (and "live" holds) until the status is terminal. */}
+            <LogsPanel
+              events={run.events}
+              isLive={!isTerminal(run.status)}
+            />
           </>
         )}
       </main>

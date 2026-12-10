@@ -1,9 +1,8 @@
-"""Application session store — Step 4.
+"""Application session store.
 
-The old tool was a one-shot CLI script; the backend must be able to
-track several application runs at once (one run = one Playwright browser
-walking one job's application form). This module keeps that state in
-memory, in a thread-safe registry:
+The backend must be able to track several application runs at once
+(one run = one Playwright browser walking one job's application form).
+This module keeps that state in memory, in a thread-safe registry:
 
     session = {
         "id":            short unique id,

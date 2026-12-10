@@ -2,7 +2,8 @@ import ollama
 import json
 
 
-def check_eligibility(web_data, resume_data, candidate_profile,logger, model="phi4-mini:3.8b-q4_K_M"):
+def check_eligibility(web_data, resume_data, candidate_profile, logger,
+                      model="phi4-mini:3.8b-q4_K_M"):
 
     prompt = f"""
 You are an intelligent Job Eligibility Checker.
@@ -76,43 +77,30 @@ CANDIDATE PROFILE:
 """
 
     try:
-
         response = ollama.chat(
-
             model=model,
-
             messages=[
                 {
                     "role": "user",
                     "content": prompt
                 }
             ],
-
             format="json",
-
             options={
                 "temperature": 0,
                 "num_ctx": 16384,
                 "num_predict": 256
             }
-
         )
-
         local_result = response["message"]["content"]
 
         if not local_result:
             raise Exception("Empty Ollama response")
 
-        # ==========================================
-        # 1. PARSE JSON RESPONSE
-        # ==========================================
-
+        # Parse the JSON response
         result = json.loads(local_result)
 
-        # ==========================================
-        # 2. VALIDATE RESPONSE
-        # ==========================================
-
+        # Validate the response
         if not isinstance(result.get("eligible"), bool):
             raise ValueError("Invalid eligibility value")
 
@@ -122,31 +110,20 @@ CANDIDATE PROFILE:
         if not isinstance(result.get("matching_score"), (int, float)):
             raise ValueError("Invalid matching score")
 
-        print(f"Successful local model: {model}")
+        logger.info("Eligibility check done (local model: %s).", model)
 
-        # ==========================================
-        # 3. ELIGIBILITY DECISION
-        # ==========================================
-        if result["eligible"] == False:
-
-            logger.info("\nYou are not eligible.")
-            logger.info(f"Due to: {result['reason']}")
-            logger.info(f"Matching Score: {result['matching_score']}")
-
-            logger.info("Eligibility checking is done successfully.")
-            logger.info("Application submission decision is dropping out.")
-
+        # Eligibility decision
+        if not result["eligible"]:
+            logger.info("You are not eligible.")
+            logger.info("Due to: %s", result["reason"])
+            logger.info("Matching Score: %s", result["matching_score"])
+            logger.info("Application stopped: candidate is not eligible.")
             return None
 
-        # ==========================================
-        # 4. ELIGIBLE CANDIDATE
-        # ==========================================
-        logger.info("\nYou are eligible.")
-        logger.info(f"Due to: {result['reason']}")
-        logger.info(f"Matching Score: {result['matching_score']}")        
+        logger.info("You are eligible.")
+        logger.info("Due to: %s", result["reason"])
+        logger.info("Matching Score: %s", result["matching_score"])
+        return result
 
     except Exception as e:
-
-        raise Exception(
-            f"Local AI eligibility checking failed: {e}"
-        )
+        raise Exception(f"Local AI eligibility checking failed: {e}") from e

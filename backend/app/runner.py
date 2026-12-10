@@ -1,11 +1,8 @@
-"""End-to-end application orchestration — Step 7.
-
-Ports the old top-level ``app/runner.py`` (which executed ``main()`` on
-import and printed to the console) into an importable function:
+"""End-to-end application orchestration.
 
     run_job_application(url, session_id=None, logger=None)
 
-Flow (same stages as before, now with session progress):
+Flow:
 
     1. Setup          open the job page in Chrome (visible window)
     2. Job details    jd_scrap → jd_parse (title, description, Apply button)
@@ -15,9 +12,8 @@ Flow (same stages as before, now with session progress):
                       Whenever the flow needs a human (manual fields,
                       final Submit review) the session goes to
                       ``awaiting_manual_action`` and the thread blocks
-                      until POST /applications/{id}/resume — Step 5
-                      integration with session_store. The tool still
-                      never submits by itself.
+                      until POST /applications/{id}/resume. The tool
+                      still never submits by itself.
 """
 
 import json
@@ -51,11 +47,9 @@ class ApplicationCancelled(Exception):
 
 
 def _make_interact_cb(session_id: str):
-    """Build the callback handed to run_application_flow.
-
-    The old flow paused with ``input()`` on the console; in the backend
-    the pause is recorded on the session and the runner thread waits for
-    the user to resume (or cancel) it through the API.
+    """Build the callback handed to run_application_flow: the pause is
+    recorded on the session and the runner thread waits for the user to
+    resume (or cancel) it through the API.
     """
     def interact(message: str) -> None:
         store.pause_for_manual_action(session_id, message)
@@ -78,8 +72,8 @@ def run_job_application(url: str, session_id: str | None = None,
     """Run the full scrape → eligibility → apply flow for one job URL.
 
     Returns a summary dict. Progress (and pauses) are reported to the
-    session store when ``session_id`` is given, so the API can expose
-    them; without a session id it behaves like the old CLI runner.
+    session store when ``session_id`` is given; without a session id it
+    behaves like the CLI runner.
     Raises on failure (the caller records the error).
     """
     logger = logger or get_logger()
@@ -105,29 +99,28 @@ def run_job_application(url: str, session_id: str | None = None,
 
             # 2. Job details — scrape and parse the job post.
             raw_web_data = jd_scrap(page)
-            logger.info("Raw web data is scrapped.")
+            logger.info("Raw web data scraped.")
 
             web_data = jd_parse(page, raw_web_data)
-            logger.info("Web data is parsed.")
+            logger.info("Web data parsed.")
             if session_id:
                 store.update_session(
                     session_id, message="Job page scraped and parsed."
                 )
 
-            # 3. Candidate data — storage layer (Step 3) replaces the
-            #    old hardcoded user_config/ paths.
+            # 3. Candidate data — storage layer.
             resume_data = storage.load_resume()
-            logger.info("Fetching resume is successfull.")
+            logger.info("Resume fetched successfully.")
 
             candidate_profile = storage.load_candidate_profile()
-            logger.info("Fetching candidate profile is successfull.")
+            logger.info("Candidate profile fetched successfully.")
 
             # 4. Eligibility check via the local AI model.
             if session_id:
                 store.update_session(
                     session_id, message="Checking eligibility (local AI)…"
                 )
-            print("===================Checking Eligibility===================")
+            logger.info("Checking eligibility…")
             eligible = check_eligibility(
                 json.dumps(web_data, indent=4),
                 json.dumps(resume_data, indent=4),
@@ -135,7 +128,7 @@ def run_job_application(url: str, session_id: str | None = None,
                 logger,
                 model=OLLAMA_MODEL,
             )
-            logger.info("Eligibility checking is done successfully.")
+            logger.info("Eligibility check done.")
             summary["eligible"] = bool(eligible)
 
             if eligible is None:
@@ -151,7 +144,7 @@ def run_job_application(url: str, session_id: str | None = None,
                 context.close()
                 return summary
 
-            print("===============Applying application form=====================")
+            logger.info("Applying application form…")
             if session_id:
                 store.update_session(
                     session_id, message="Clicking the Apply button…"
@@ -162,8 +155,6 @@ def run_job_application(url: str, session_id: str | None = None,
             logger.info("Apply button clicked.")
 
             resume_path = str(storage.resume_pdf_path())
-            # FIX-2 (carried over): the real PDF path is passed through,
-            # so the resume-upload flow can trigger.
             run_application_flow(
                 page,
                 resume_data,
@@ -172,6 +163,7 @@ def run_job_application(url: str, session_id: str | None = None,
                 resume_path=resume_path,
                 max_pages=MAX_APPLICATION_PAGES,
                 interact_cb=_make_interact_cb(session_id) if session_id else None,
+                model=OLLAMA_MODEL,
             )
             summary["final_review"] = True
             logger.info("Application flow finished at the Submit step.")
@@ -216,13 +208,12 @@ def run_job_application(url: str, session_id: str | None = None,
 
 
 # ---------------------------------------------------------------
-# CLI mode — kept for local testing without the API server.
-# The old runner.py executed this on import; it is now guarded.
+# CLI mode — for local testing without the API server.
 # ---------------------------------------------------------------
 def main() -> None:
     url = input("Enter Application URL: ")
     run_job_application(url)
-    print("InternPilot AI completed 1 task.")
+    print("Run finished.")
 
 
 if __name__ == "__main__":
@@ -233,5 +224,5 @@ if __name__ == "__main__":
         main()
     except ApplicationCancelled as exc:
         print(f"Stopped: {exc}")
-    except Exception as exc:  # noqa: BLE001 — same behaviour as the old CLI
+    except Exception as exc:  # noqa: BLE001 — CLI behaviour
         print("Exception caught:", exc)
