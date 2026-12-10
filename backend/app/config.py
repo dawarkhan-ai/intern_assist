@@ -44,12 +44,7 @@ RESUME_JSON_PATH = DATA_DIR / "resume.json"
 RESUME_PDF_PATH = DATA_DIR / "resume.pdf"
 
 # ---------------------------------------------------------------
-# Local AI model (Ollama)
-# ---------------------------------------------------------------
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "phi4-mini:3.8b-q4_K_M")
-
-# ---------------------------------------------------------------
-# Browser automation
+# Env parsing helpers (used below)
 # ---------------------------------------------------------------
 def _get_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
@@ -65,6 +60,23 @@ def _get_int(name: str, default: int) -> int:
         return default
 
 
+# ---------------------------------------------------------------
+# Local AI model (Ollama)
+# ---------------------------------------------------------------
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "phi4-mini:3.8b-q4_K_M")
+# Where Ollama listens (empty = the client default http://127.0.0.1:11434).
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "")
+# Per-request timeout in seconds — a hung model must not freeze a run.
+OLLAMA_TIMEOUT_SECONDS = _get_int("OLLAMA_TIMEOUT_SECONDS", 120)
+# true = if the model cannot be reached the eligibility gate is skipped
+# and the run continues; false = a model failure fails the run.
+SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE = _get_bool(
+    "SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE", True
+)
+
+# ---------------------------------------------------------------
+# Browser automation
+# ---------------------------------------------------------------
 HEADLESS_BROWSER = _get_bool("HEADLESS_BROWSER", False)
 MAX_APPLICATION_PAGES = _get_int("MAX_APPLICATION_PAGES", 15)
 

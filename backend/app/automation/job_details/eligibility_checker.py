@@ -1,6 +1,8 @@
 import ollama
 import json
 
+from app.config import OLLAMA_HOST, OLLAMA_TIMEOUT_SECONDS, SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE
+
 
 def check_eligibility(web_data, resume_data, candidate_profile, logger,
                       model="phi4-mini:3.8b-q4_K_M"):
@@ -77,7 +79,8 @@ CANDIDATE PROFILE:
 """
 
     try:
-        response = ollama.chat(
+        client = ollama.Client(host=OLLAMA_HOST, timeout=OLLAMA_TIMEOUT_SECONDS)
+        response = client.chat(
             model=model,
             messages=[
                 {
@@ -126,4 +129,19 @@ CANDIDATE PROFILE:
         return result
 
     except Exception as e:
+        if SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE:
+            # Model unavailable (Ollama not running, model not pulled,
+            # timeout…) — the eligibility gate is advisory, so skip it
+            # instead of failing the whole run. Logged loudly on purpose.
+            logger.warning(
+                "Eligibility check skipped (%s) — continuing WITHOUT the "
+                "eligibility gate. Start Ollama and pull %s to enable it.",
+                e, model,
+            )
+            return {
+                "eligible": True,
+                "reason": "Eligibility check skipped: local AI model unavailable.",
+                "matching_score": None,
+                "skipped": True,
+            }
         raise Exception(f"Local AI eligibility checking failed: {e}") from e

@@ -96,10 +96,20 @@ def run_job_application(url: str, session_id: str | None = None,
         with sync_playwright() as p:
             # 1. Setup — visible Chrome window: the user has to complete
             #    manual fields and click the final Submit themselves.
-            browser = p.chromium.launch(
-                channel="chrome",
-                headless=HEADLESS_BROWSER,
-            )
+            #    `channel="chrome"` needs a real Google Chrome install; if
+            #    it is missing, fall back to Playwright's bundled Chromium
+            #    so the tool still runs out of the box.
+            try:
+                browser = p.chromium.launch(
+                    channel="chrome",
+                    headless=HEADLESS_BROWSER,
+                )
+                logger.info("Browser: Google Chrome.")
+            except Exception:
+                browser = p.chromium.launch(headless=HEADLESS_BROWSER)
+                logger.info(
+                    "Google Chrome not found — using bundled Chromium."
+                )
             context = browser.new_context()
             page = context.new_page()
             page.goto(url)
@@ -165,7 +175,13 @@ def run_job_application(url: str, session_id: str | None = None,
             click_apply_button(page, web_data["apply_actions"])
             logger.info("Apply button clicked.")
 
-            resume_path = str(storage.resume_pdf_path())
+            # resume.pdf is only needed when a form has an upload widget;
+            # a missing PDF must not kill runs that never upload it.
+            try:
+                resume_path = str(storage.resume_pdf_path())
+            except storage.StorageError as exc:
+                logger.warning("%s — resume upload will be skipped.", exc)
+                resume_path = None
             run_application_flow(
                 page,
                 resume_data,
