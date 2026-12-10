@@ -40,9 +40,8 @@ CANCELLED = "cancelled"
 
 TERMINAL_STATUSES = {COMPLETED, FAILED, CANCELLED}
 
-# Outcomes of wait_for_resume()
+# Outcomes of wait_for_resume() (CANCELLED is shared with the status above)
 RESUMED = "resumed"
-CANCELLED = "cancelled"
 TIMEOUT = "timeout"
 
 
@@ -106,7 +105,9 @@ class SessionStore:
             if session_id not in self._sessions:
                 raise UnknownSessionError(session_id)
             session = self._sessions[session_id]
-            if status is not None:
+            # A finished session never changes status again (e.g. a late
+            # "completed" must not overwrite "cancelled").
+            if status is not None and session["status"] not in TERMINAL_STATUSES:
                 session["status"] = status
             if message is not None:
                 session["last_message"] = message
@@ -142,10 +143,21 @@ class SessionStore:
             raise UnknownSessionError(session_id)
         awakened = event.wait(timeout=timeout)
         with self._lock:
-            outcome = self._outcomes.get(session_id, TIMEOUT if not awakened else RESUMED)
+            # The outcome slot always exists (None until resume/cancel sets
+            # it), so a timeout must be decided from ``awakened`` — a plain
+            # dict.get default would never apply and a timeout would be
+            # mistaken for a resume.
+            outcome = self._outcomes.get(session_id) if awakened else None
             event.clear()
             self._outcomes[session_id] = None
-        return outcome
+        return outcome or (RESUMED if awakened else TIMEOUT)
+
+    def is_cancelled(self, session_id: str) -> bool:
+        """True once the user cancelled the session (checked by the runner
+        between steps so a cancel also stops a run that is not paused)."""
+        with self._lock:
+            session = self._sessions.get(session_id)
+            return bool(session) and session["status"] == CANCELLED
 
     def resume_session(self, session_id: str) -> dict:
         """Called from the API after the user finished the manual work."""

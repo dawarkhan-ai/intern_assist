@@ -21,10 +21,11 @@ detected the run stops and waits for your final review.
 """
 
 import threading
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app import runner
 from app.config import (
@@ -47,7 +48,19 @@ from app.session_store import (
 setup_logging()
 logger = get_logger("api")
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    ensure_data_dir()
+    logger.info(
+        "%s ready — %s:%s | model=%s | headless=%s",
+        APP_NAME, HOST, PORT, OLLAMA_MODEL, HEADLESS_BROWSER,
+    )
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="Intern Assist Backend",
     description=(
         "Reads a job page, checks eligibility with a local AI model, "
@@ -72,6 +85,14 @@ app.add_middleware(
 # ---------------------------------------------------------------
 class ApplicationCreate(BaseModel):
     url: str
+
+    @field_validator("url")
+    @classmethod
+    def _must_be_http_url(cls, value: str) -> str:
+        value = value.strip()
+        if not value.lower().startswith(("http://", "https://")):
+            raise ValueError("url must start with http:// or https://")
+        return value
 
 
 # ---------------------------------------------------------------
@@ -162,15 +183,6 @@ def cancel_application(session_id: str):
         return {"session": store.cancel_session(session_id)}
     except UnknownSessionError:
         raise HTTPException(404, f"Unknown session: {session_id}")
-
-
-@app.on_event("startup")
-def on_startup() -> None:
-    ensure_data_dir()
-    logger.info(
-        "%s ready — %s:%s | model=%s | headless=%s",
-        APP_NAME, HOST, PORT, OLLAMA_MODEL, HEADLESS_BROWSER,
-    )
 
 
 if __name__ == "__main__":

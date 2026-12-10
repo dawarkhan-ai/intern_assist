@@ -42,6 +42,9 @@ from app.automation.job_details import jd_scrap, jd_parse, check_eligibility
 from app.automation.application import click_apply_button, run_application_flow
 
 
+logger = get_logger()
+
+
 class ApplicationCancelled(Exception):
     """Raised when a run is cancelled or its manual-action wait times out."""
 
@@ -78,6 +81,10 @@ def run_job_application(url: str, session_id: str | None = None,
     """
     logger = logger or get_logger()
 
+    def _check_cancelled() -> None:
+        if session_id and store.is_cancelled(session_id):
+            raise ApplicationCancelled("Cancelled by user.")
+
     if session_id:
         store.update_session(session_id, status=RUNNING,
                              message="Starting browser…")
@@ -96,6 +103,7 @@ def run_job_application(url: str, session_id: str | None = None,
             context = browser.new_context()
             page = context.new_page()
             page.goto(url)
+            _check_cancelled()
 
             # 2. Job details — scrape and parse the job post.
             raw_web_data = jd_scrap(page)
@@ -107,6 +115,8 @@ def run_job_application(url: str, session_id: str | None = None,
                 store.update_session(
                     session_id, message="Job page scraped and parsed."
                 )
+
+            _check_cancelled()
 
             # 3. Candidate data — storage layer.
             resume_data = storage.load_resume()
@@ -129,6 +139,7 @@ def run_job_application(url: str, session_id: str | None = None,
                 model=OLLAMA_MODEL,
             )
             logger.info("Eligibility check done.")
+            _check_cancelled()
             summary["eligible"] = bool(eligible)
 
             if eligible is None:

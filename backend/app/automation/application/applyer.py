@@ -9,6 +9,7 @@ where automation must stop:
     "awaiting_manual_action" until POST /applications/{id}/resume
 """
 
+from app.config import OLLAMA_MODEL
 from app.automation.application.app_scraper import app_scrap
 from app.automation.application.app_parser import app_parse
 from app.automation.application.rule_mapper import rule_map
@@ -32,7 +33,7 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
 
     # Model for the AI field mapper (None = built-in default). Passed
     # through from app.config so .env can change it in one place.
-    ai_model = model or "phi4-mini:3.8b-q4_K_M"
+    ai_model = model or OLLAMA_MODEL
 
     for page_no in range(1, max_pages + 1):
         logger.info("=========== PAGE %d/%d ===========", page_no, max_pages)
