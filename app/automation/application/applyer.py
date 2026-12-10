@@ -156,12 +156,12 @@
 #==========================================
 # 7. MAIN APPLICATION FLOW (P0-1..P0-5 fixed loop)
 # ==========================================
-from application.app_scraper import app_scrap
-from application.app_parser import app_parse
-from application.rule_maper import rule_map
-from application.ai_mapper import ai_map
-from application.filler import fill
-from application.app_utility import pick_visible_button,click_next_button,merge
+from app.automation.application.app_scraper import app_scrap
+from app.automation.application.app_parser import app_parse
+from app.automation.application.rule_maper import rule_map
+from app.automation.application.ai_mapper import ai_map
+from app.automation.application.filler import fill
+from app.automation.application.app_utility import pick_visible_button,click_next_button,merge
 
 def run_application_flow(page, resume_data, candidate_profile,logger,resume_path=None, max_pages=15):
     for page_no in range(1, max_pages + 1):

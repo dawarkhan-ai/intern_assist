@@ -1,0 +1,159 @@
+{
+  "personal_information": {
+    "name": "MD Dawar Khan",
+    "phone": "+91 62655 56613",
+    "email": "dawarkhan043@gmail.com",
+    "github": "https://github.com/dawarkhan-ai",
+    "location": "Chhattisgarh, India"
+  },
+  "target_role": "Software Development Engineer Intern – 2027 (Amazon)",
+  "professional_summary": "B.Tech Computer Science student specializing in Artificial Intelligence and Machine Learning, graduating in 2027. Hands-on experience building Python-based applications and machine-learning projects involving data preprocessing, model development, evaluation, and deployment. Familiar with Java and C/C++ fundamentals, Git/GitHub, and developing practical solutions with Python. Interested in software engineering, algorithms, scalable systems, and building reliable customer-focused technology.",
+  "education": [
+    {
+      "degree": "Bachelor of Technology",
+      "field": "Computer Science and Engineering – Artificial Intelligence and Machine Learning",
+      "institution": "Shri Shankaracharya Technical Campus (SSTC)",
+      "university": "Chhattisgarh Swami Vivekanand Technical University (CSVTU)",
+      "start_year": 2023,
+      "graduation_year": 2027
+    }
+  ],
+  "technical_skills": {
+    "programming_languages": [
+      "Python",
+      "Java (fundamentals)",
+      "C/C++ (fundamentals)"
+    ],
+    "machine_learning_and_data": [
+      "Scikit-learn",
+      "NumPy",
+      "Pandas",
+      "Data Cleaning",
+      "Data Preprocessing",
+      "Feature Engineering",
+      "Classification",
+      "Regression",
+      "Model Evaluation"
+    ],
+    "software_and_development_tools": [
+      "Git",
+      "GitHub",
+      "VS Code",
+      "Google Colab",
+      "Streamlit"
+    ],
+    "web_fundamentals": [
+      "HTML",
+      "CSS",
+      "JavaScript"
+    ],
+    "additional_technical_exposure": [
+      "Playwright",
+      "PyMuPDF",
+      "Pydantic",
+      "SQLite",
+      "REST/API integration"
+    ]
+  },
+  "experience": [
+    {
+      "role": "Machine Learning Intern",
+      "organization": "Future Interns",
+      "start_date": "January 2026",
+      "end_date": "February 2026",
+      "highlights": [
+        "Worked on practical machine-learning tasks involving data preparation, model development, and evaluation.",
+        "Applied Python-based machine-learning tools to build and assess predictive models."
+      ]
+    }
+  ],
+  "projects": [
+    {
+      "name": "InternPilot AI – Internship Application Assistant",
+      "type": "Python Software Development Project",
+      "technologies": [
+        "Python",
+        "Playwright",
+        "PyMuPDF",
+        "Pydantic",
+        "SQLite",
+        "Streamlit",
+        "Gemini API"
+      ],
+      "description": "Developing a local application that reads a resume and candidate profile, inspects supported internship application forms, maps candidate information to form fields, and assists with form completion.",
+      "highlights": [
+        "Built a workflow to extract resume text from PDF files and collect structured candidate information.",
+        "Integrated an LLM-based field-matching step that uses candidate data and form metadata to identify suitable values.",
+        "Used Playwright to interact with supported web forms and automate field filling and resume upload.",
+        "Added validation and a human-review step so the user can inspect the completed form before any final submission."
+      ]
+    },
+    {
+      "name": "Customer Churn Prediction",
+      "type": "Machine Learning Project",
+      "technologies": [
+        "Python",
+        "Pandas",
+        "NumPy",
+        "Scikit-learn",
+        "XGBoost",
+        "Streamlit"
+      ],
+      "description": "Developed a classification solution to predict customer churn using customer and service-related data.",
+      "highlights": [
+        "Performed data cleaning, preprocessing, and feature preparation for model training.",
+        "Trained and evaluated classification models, including XGBoost.",
+        "Achieved 77% accuracy and 79% recall with the reported XGBoost model.",
+        "Built an interactive Streamlit interface and deployed the application using Streamlit Cloud."
+      ]
+    },
+    {
+      "name": "Loan Approval Prediction",
+      "type": "Machine Learning Project",
+      "technologies": [
+        "Python",
+        "Pandas",
+        "NumPy",
+        "Scikit-learn",
+        "SVM",
+        "Streamlit"
+      ],
+      "description": "Built a machine-learning application to predict loan approval outcomes from applicant information.",
+      "highlights": [
+        "Prepared data and applied preprocessing for classification.",
+        "Trained and evaluated a Support Vector Machine model.",
+        "Achieved 79% accuracy and 97% recall with the reported model.",
+        "Created an interactive Streamlit application to present predictions."
+      ]
+    }
+  ],
+  "training_and_development": [
+    {
+      "program": "Project-Based Artificial Intelligence and Machine Learning Vocational Training",
+      "duration": "4 weeks",
+      "highlights": [
+        "Completed practical training focused on applying AI and machine-learning concepts."
+      ]
+    },
+    {
+      "program": "Generative AI Vocational Training",
+      "organization": "Digital Sakha, Durg",
+      "start_date": "June 2026",
+      "highlights": [
+        "Participated in practical learning activities related to Generative AI."
+      ]
+    },
+    {
+      "program": "AI Chatbot and Speech Recognition Workshops",
+      "highlights": [
+        "Participated in workshops introducing AI chatbot and speech-recognition applications."
+      ]
+    }
+  ],
+  "additional_information": {
+    "graduation_year": 2027,
+    "degree_status": "Currently enrolled",
+    "preferred_work_mode": "In-person",
+    "internship_availability_note": "The role requires a full-time commitment for 24–26 consecutive weeks between January and June 2027. Confirm university approval and availability before stating full availability."
+  }
+}

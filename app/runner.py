@@ -1,10 +1,10 @@
 from playwright.sync_api import sync_playwright
 import json
 
-import project_utility as pr_ut
-from job_details import jd_scrap,jd_parse,check_eligibility
-from application import click_apply_button
-from application import run_application_flow
+import app.project_utility as pr_ut
+from app.automation.job_details import jd_scrap,jd_parse,check_eligibility
+from app.automation.application import click_apply_button
+from app.automation.application import run_application_flow
 
 import logging
 if not logging.getLogger().handlers:
