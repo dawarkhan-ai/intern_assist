@@ -163,7 +163,22 @@ from app.automation.application.ai_mapper import ai_map
 from app.automation.application.filler import fill
 from app.automation.application.app_utility import pick_visible_button,click_next_button,merge
 
-def run_application_flow(page, resume_data, candidate_profile,logger,resume_path=None, max_pages=15):
+def run_application_flow(page, resume_data, candidate_profile,logger,resume_path=None, max_pages=15,interact_cb=None,model=None):
+    # Step 5 (backend integration): the flow still pauses for the human
+    # at the same points, but "who is asked" is now pluggable.
+    #   CLI mode  (interact_cb=None)  → console input(), as before
+    #   API mode  (interact_cb given) → runner parks the session in
+    #     "awaiting_manual_action" until POST /applications/{id}/resume
+    def _pause(message):
+        if interact_cb is not None:
+            interact_cb(message)
+        else:
+            input(message)
+
+    # Model for the AI field mapper (None = original default). Passed
+    # through from app.config so .env can change it in one place.
+    ai_model = model or "phi4-mini:3.8b-q4_K_M"
+
     for page_no in range(1, max_pages + 1):
         logger.info("=========== PAGE %d/%d ===========", page_no, max_pages)
         try:
@@ -178,7 +193,7 @@ def run_application_flow(page, resume_data, candidate_profile,logger,resume_path
                 parsed_output["buttons"]["next"]
                 or parsed_output["buttons"]["submit"]
             ):
-                input(
+                _pause(
                     "Is page par form ya Next/Submit button nahi mila. "
                     "Manually check karke Enter dabao (abort: Ctrl+C)..."
                 )
@@ -202,7 +217,8 @@ def run_application_flow(page, resume_data, candidate_profile,logger,resume_path
                 ai_output = ai_map(
                     remaining_parsed_output,
                     resume_data,
-                    candidate_profile
+                    candidate_profile,
+                    model=ai_model
                 )
             mapped_output=merge(ruled_output,ai_output)
             logger.info("Matching completed.")
@@ -226,7 +242,7 @@ def run_application_flow(page, resume_data, candidate_profile,logger,resume_path
             #  "submit_button" key exist hi nahi karti thi)
             # ------------------------------------
             if parsed_output["buttons"]["submit"]:
-                input(
+                _pause(
                     "Final application page detected. "
                     "Review everything and submit manually. "
                     "Press Enter after completion..."
@@ -242,7 +258,7 @@ def run_application_flow(page, resume_data, candidate_profile,logger,resume_path
             # ------------------------------------
             # STATUS 0: required data-fields missing
             if status == 0:
-                input(
+                _pause(
                     "Some mandatory fields are missing values. "
                     "Complete remaining fields and click Next manually. "
                     "Press Enter after navigation..."
@@ -251,7 +267,7 @@ def run_application_flow(page, resume_data, candidate_profile,logger,resume_path
 
             # STATUS 2: manual/declarative questions bache hain
             if status == 2:
-                input(
+                _pause(
                     "Kuch questions aapke manual answers chahte hain "
                     "(declarations/eligibility/radio). Answer karke "
                     "Next dabao. Press Enter after navigation..."
@@ -274,14 +290,14 @@ def run_application_flow(page, resume_data, candidate_profile,logger,resume_path
             )
 
             if not next_button:
-                input(
+                _pause(
                     "Next button not found/visible. "
                     "Handle manually and press Enter..."
                 )
                 continue
 
             if not click_next_button(page, next_button,logger):
-                input(
+                _pause(
                     "Navigation could not be confirmed. "
                     "Handle manually and press Enter..."
                 )
@@ -294,7 +310,7 @@ def run_application_flow(page, resume_data, candidate_profile,logger,resume_path
             raise
         except Exception as exc:
             logger.exception("Page %d pe error: %s", page_no, exc)
-            input(
+            _pause(
                 "Error aa gaya. Manually handle karke Enter dabao "
                 "(continue) ya Ctrl+C (abort)..."
             )

@@ -1,0 +1,187 @@
+"""Application session store — Step 4.
+
+The old tool was a one-shot CLI script; the backend must be able to
+track several application runs at once (one run = one Playwright browser
+walking one job's application form). This module keeps that state in
+memory, in a thread-safe registry:
+
+    session = {
+        "id":            short unique id,
+        "url":           job URL the run was started with,
+        "status":        pending | running | awaiting_manual_action |
+                         completed | failed | cancelled,
+        "current_page":  which application page the flow is on,
+        "last_message":  newest human-readable progress line,
+        "error":         exception text when status == failed,
+        "result":        summary dict when status == completed,
+        "created_at":    ISO timestamp,
+        "updated_at":    ISO timestamp,
+        "events":        [{at, message}, ...] progress log,
+    }
+
+The store also coordinates the human-in-the-loop pauses: the runner
+thread blocks in ``wait_for_resume()`` while the flow waits for manual
+fields, and an API call to ``resume_session()`` / ``cancel_session()``
+lets it continue or abort.
+"""
+
+import threading
+import uuid
+from datetime import datetime, timezone
+
+# ---------------------------------------------------------------
+# Session statuses
+# ---------------------------------------------------------------
+PENDING = "pending"
+RUNNING = "running"
+AWAITING_MANUAL_ACTION = "awaiting_manual_action"
+COMPLETED = "completed"
+FAILED = "failed"
+CANCELLED = "cancelled"
+
+TERMINAL_STATUSES = {COMPLETED, FAILED, CANCELLED}
+
+# Outcomes of wait_for_resume()
+RESUMED = "resumed"
+CANCELLED = "cancelled"
+TIMEOUT = "timeout"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class UnknownSessionError(KeyError):
+    """Raised when an operation references a session id that does not exist."""
+
+
+class SessionStore:
+    """Thread-safe in-memory registry of application sessions."""
+
+    def __init__(self):
+        self._sessions = {}
+        self._resume_events = {}   # session id -> threading.Event
+        self._outcomes = {}        # session id -> RESUMED / CANCELLED
+        self._lock = threading.RLock()
+
+    # -----------------------------------------------------------
+    # CRUD
+    # -----------------------------------------------------------
+    def create_session(self, url: str) -> dict:
+        session_id = uuid.uuid4().hex[:12]
+        session = {
+            "id": session_id,
+            "url": url,
+            "status": PENDING,
+            "current_page": None,
+            "last_message": "Session created, waiting to start.",
+            "error": None,
+            "result": None,
+            "created_at": _now(),
+            "updated_at": _now(),
+            "events": [{"at": _now(), "message": "Session created."}],
+        }
+        with self._lock:
+            self._sessions[session_id] = session
+            self._resume_events[session_id] = threading.Event()
+            self._outcomes[session_id] = None
+        return dict(session)
+
+    def get_session(self, session_id: str) -> dict:
+        with self._lock:
+            if session_id not in self._sessions:
+                raise UnknownSessionError(session_id)
+            return dict(self._sessions[session_id])
+
+    def list_sessions(self) -> list:
+        with self._lock:
+            return [dict(s) for s in self._sessions.values()]
+
+    # -----------------------------------------------------------
+    # Progress updates (used by the runner thread)
+    # -----------------------------------------------------------
+    def update_session(self, session_id: str, status: str | None = None,
+                       message: str | None = None, page: int | None = None,
+                       error: str | None = None, result=None) -> dict:
+        with self._lock:
+            if session_id not in self._sessions:
+                raise UnknownSessionError(session_id)
+            session = self._sessions[session_id]
+            if status is not None:
+                session["status"] = status
+            if message is not None:
+                session["last_message"] = message
+                session["events"].append({"at": _now(), "message": message})
+            if page is not None:
+                session["current_page"] = page
+            if error is not None:
+                session["error"] = error
+            if result is not None:
+                session["result"] = result
+            session["updated_at"] = _now()
+            return dict(session)
+
+    # -----------------------------------------------------------
+    # Human-in-the-loop coordination
+    # -----------------------------------------------------------
+    def pause_for_manual_action(self, session_id: str, message: str) -> None:
+        """Called by the runner: the flow needs manual input in the
+        browser window (fill a field, answer a question, review + submit)."""
+        self.update_session(
+            session_id,
+            status=AWAITING_MANUAL_ACTION,
+            message=message,
+        )
+
+    def wait_for_resume(self, session_id: str, timeout: float) -> str:
+        """Block the runner thread until the user resumes / cancels the
+        session or the timeout expires. Returns RESUMED, CANCELLED or
+        TIMEOUT."""
+        with self._lock:
+            event = self._resume_events.get(session_id)
+        if event is None:
+            raise UnknownSessionError(session_id)
+        awakened = event.wait(timeout=timeout)
+        with self._lock:
+            outcome = self._outcomes.get(session_id, TIMEOUT if not awakened else RESUMED)
+            event.clear()
+            self._outcomes[session_id] = None
+        return outcome
+
+    def resume_session(self, session_id: str) -> dict:
+        """Called from the API after the user finished the manual work."""
+        with self._lock:
+            if session_id not in self._sessions:
+                raise UnknownSessionError(session_id)
+            if self._sessions[session_id]["status"] != AWAITING_MANUAL_ACTION:
+                raise ValueError(
+                    f"Session {session_id} is not awaiting manual action "
+                    f"(status: {self._sessions[session_id]['status']})"
+                )
+            self._outcomes[session_id] = RESUMED
+            self._resume_events[session_id].set()
+        return self.update_session(
+            session_id,
+            status=RUNNING,
+            message="Resumed by user — continuing the application flow.",
+        )
+
+    def cancel_session(self, session_id: str) -> dict:
+        """Cancel a running or paused session. The runner thread wakes up,
+        sees CANCELLED and aborts; terminal sessions are left untouched."""
+        with self._lock:
+            if session_id not in self._sessions:
+                raise UnknownSessionError(session_id)
+            if self._sessions[session_id]["status"] in TERMINAL_STATUSES:
+                return dict(self._sessions[session_id])
+            self._outcomes[session_id] = CANCELLED
+            self._resume_events[session_id].set()
+        return self.update_session(
+            session_id,
+            status=CANCELLED,
+            message="Cancelled by user.",
+        )
+
+
+# Shared instance used by the API and the runner.
+store = SessionStore()

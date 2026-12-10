@@ -594,7 +594,7 @@ import re
 import ollama
 
 
-def ai_map(remaining_fields, resume_data, candidate_profile):
+def ai_map(remaining_fields, resume_data, candidate_profile, model="phi4-mini:3.8b-q4_K_M"):
 
     # ==========================================
     # 1. NORMALIZE INPUT DATA
@@ -1074,7 +1074,7 @@ OUTPUT:
 
                 response = ollama.chat(
 
-                    model="phi4-mini:3.8b-q4_K_M",
+                    model=model,
 
                     messages=[
                         {

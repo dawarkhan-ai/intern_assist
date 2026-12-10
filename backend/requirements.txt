@@ -1,0 +1,6 @@
+playwright>=1.40.0
+ollama>=0.3.0
+fastapi>=0.110.0
+uvicorn>=0.29.0
+python-dotenv>=1.0.0
+pydantic>=2.6.0

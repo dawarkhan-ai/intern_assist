@@ -2,7 +2,7 @@ import ollama
 import json
 
 
-def check_eligibility(web_data, resume_data, candidate_profile,logger):
+def check_eligibility(web_data, resume_data, candidate_profile,logger, model="phi4-mini:3.8b-q4_K_M"):
 
     prompt = f"""
 You are an intelligent Job Eligibility Checker.
@@ -79,7 +79,7 @@ CANDIDATE PROFILE:
 
         response = ollama.chat(
 
-            model="phi4-mini:3.8b-q4_K_M",
+            model=model,
 
             messages=[
                 {
@@ -122,7 +122,7 @@ CANDIDATE PROFILE:
         if not isinstance(result.get("matching_score"), (int, float)):
             raise ValueError("Invalid matching score")
 
-        print("Successful local model: phi4-mini:3.8b-q4_K_M")
+        print(f"Successful local model: {model}")
 
         # ==========================================
         # 3. ELIGIBILITY DECISION
