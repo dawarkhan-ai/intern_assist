@@ -73,6 +73,10 @@ class ExtractedResumeOut(BaseModel):
 
     resume: dict
     extracted_at: datetime
+    # NEW — automatic parse info (raw PDF text + outcome)
+    raw_text: str = ""
+    parse_status: str = "manual"  # manual | parsed | failed
+    parse_error: str | None = None
 
 
 class ExtractedResumeIn(BaseModel):

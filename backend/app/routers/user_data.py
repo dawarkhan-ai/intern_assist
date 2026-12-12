@@ -21,7 +21,7 @@ from fastapi import (APIRouter, Depends, File, HTTPException, Response,
                      UploadFile)
 from sqlalchemy.orm import Session
 
-from app import db_service
+from app import db_service, resume_parser
 from app.models import User
 from app.routers.deps import get_current_user, get_db
 from app.schemas import (
@@ -83,9 +83,14 @@ async def upload_my_resume(
     file: UploadFile = File(..., description="Resume PDF (max 10 MB)."),
     user: User = Depends(get_current_user),
 ):
-    """Upload the original resume PDF. Stored as BYTEA in Neon and
-    marked as the user's current version; runs then use it for the
-    resume-upload widget and the extraction step reads it from here."""
+    """Upload the original resume PDF.
+
+    Stored as BYTEA in Neon and marked as the user's current version.
+    CHANGED: right after saving, the PDF is parsed automatically —
+    raw text is extracted (PyMuPDF) and the local Ollama model turns it
+    into the structured resume JSON. No manual JSON entry needed. The
+    parse outcome is readable via GET /me/resume/extracted (and can be
+    retried via POST /me/resume/parse)."""
     data = await file.read()
     if not data:
         raise HTTPException(422, "Empty file.")
@@ -104,7 +109,40 @@ async def upload_my_resume(
     row = db_service.get_current_resume_file(user.id)
     if row is None:  # defensive — save just returned an id
         raise _503()
+
+    # NEW — automatic parse: original bytes → raw text → structured JSON
+    parsed = resume_parser.parse_resume(data)
+    db_service.upsert_extracted_resume(
+        user.id,
+        parsed["resume"],
+        resume_file_id=row.id,
+        raw_text=parsed["raw_text"],
+        parse_status=parsed["parse_status"],
+        parse_error=parsed["parse_error"],
+    )
     return row
+
+
+@router.post("/resume/parse", response_model=ExtractedResumeOut)
+def reparse_my_resume(user: User = Depends(get_current_user)):
+    """Re-run the automatic parse on the current resume PDF (e.g. after
+    the local model was unavailable, or the parsing was improved)."""
+    row = db_service.get_current_resume_file(user.id)
+    if row is None:
+        raise HTTPException(404, "No resume uploaded yet — POST /me/resume.")
+    parsed = resume_parser.parse_resume(bytes(row.content))
+    db_service.upsert_extracted_resume(
+        user.id,
+        parsed["resume"],
+        resume_file_id=row.id,
+        raw_text=parsed["raw_text"],
+        parse_status=parsed["parse_status"],
+        parse_error=parsed["parse_error"],
+    )
+    stored = db_service.get_extracted_resume_row(user.id)
+    if stored is None:  # defensive — upsert just ran
+        raise _503()
+    return stored
 
 
 @router.get("/resume/pdf")
@@ -124,7 +162,8 @@ def download_my_resume(user: User = Depends(get_current_user)):
 @router.delete("/resume/current", status_code=204)
 def delete_my_current_resume(user: User = Depends(get_current_user),
                              db: Session = Depends(get_db)):
-    """Delete the current resume PDF (all versions remain in history)."""
+    """Delete the current resume PDF (all versions remain in history).
+    The parsed data is reset too — it belonged to that PDF."""
     from sqlalchemy import delete
 
     from app.models import ResumeFile
@@ -136,19 +175,20 @@ def delete_my_current_resume(user: User = Depends(get_current_user),
     )
     if deleted.rowcount == 0:
         raise HTTPException(404, "No current resume to delete.")
+    db_service.upsert_extracted_resume(user.id, {}, reset_parse=True)
     return Response(status_code=204)
 
 
 # ---------------------------------------------------------------
-# Extracted resume data (resume.json equivalent)
+# Extracted resume data (auto-parsed from the PDF)
 # ---------------------------------------------------------------
 @router.get("/resume/extracted", response_model=ExtractedResumeOut)
 def get_my_extracted_resume(user: User = Depends(get_current_user)):
     row = db_service.get_extracted_resume_row(user.id)
     if row is None:
         raise HTTPException(404, "No extracted resume stored yet — "
-                                 "PUT /me/resume/extracted to create one.")
-    return {"resume": dict(row.resume), "extracted_at": row.extracted_at}
+                                 "upload a resume PDF to parse one.")
+    return row
 
 
 @router.put("/resume/extracted", response_model=ExtractedResumeOut)
@@ -166,7 +206,9 @@ def put_my_extracted_resume(payload: ExtractedResumeIn,
     if stored is None:
         raise _503()
     row = db_service.get_extracted_resume_row(user.id)
-    return {"resume": stored, "extracted_at": row.extracted_at if row else None}
+    if row is None:  # defensive — upsert just ran
+        raise _503()
+    return row
 
 
 # ---------------------------------------------------------------

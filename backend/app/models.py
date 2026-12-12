@@ -139,8 +139,8 @@ class ResumeFile(Base):
 
 class ExtractedResume(Base):
     """The resume as structured JSON — the DB equivalent of
-    ``data/resume.json`` (produced by the extraction step / provided by
-    the user)."""
+    ``data/resume.json``. CHANGED: filled automatically from the
+    uploaded PDF (raw text + local-AI parse), no manual JSON entry."""
 
     __tablename__ = "extracted_resumes"
 
@@ -156,6 +156,12 @@ class ExtractedResume(Base):
         nullable=True,
     )
     resume: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    # CHANGED — raw text extracted from the PDF (AI-evaluation ready)
+    # and the outcome of the automatic parse.
+    raw_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    parse_status: Mapped[str] = mapped_column(String(20), default="manual",
+                                              nullable=False)
+    parse_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     extracted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
                                                    default=_utcnow,
                                                    onupdate=_utcnow,

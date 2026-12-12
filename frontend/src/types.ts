@@ -4,6 +4,7 @@
  */
 
 export type RunStatus =
+  | 'queued'
   | 'pending'
   | 'running'
   | 'awaiting_manual_action'
@@ -97,6 +98,22 @@ export interface ResumeFileMeta {
 export interface ExtractedResumeResponse {
   resume: Record<string, unknown>
   extracted_at: string | null
+  /** NEW — automatic parse info (from the uploaded PDF) */
+  raw_text?: string
+  /** "manual" | "parsed" | "failed" */
+  parse_status?: string
+  parse_error?: string | null
+}
+
+/** NEW — response of POST /applications/batch (URL queue). */
+export interface BatchStartResponse {
+  sessions: Run[]
+  queued: number
+}
+
+/** NEW — response of GET /applications (sessions list). */
+export interface SessionListResponse {
+  sessions: Run[]
 }
 
 export interface AIEvaluation {
@@ -137,6 +154,7 @@ export const isTerminal = (status: RunStatus): boolean => TERMINAL.includes(stat
 export const isWaiting = (status: RunStatus): boolean => WAITING.includes(status)
 
 export const STATUS_LABELS: Record<RunStatus, string> = {
+  queued: 'Queued',
   pending: 'Pending',
   running: 'Running',
   awaiting_manual_action: 'Waiting for you',

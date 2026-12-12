@@ -192,7 +192,15 @@ def list_resume_files(user_id: str | uuid.UUID) -> list[ResumeFile]:
 # Extracted resume (structured JSON)
 # ---------------------------------------------------------------
 def upsert_extracted_resume(user_id: str | uuid.UUID, resume: dict,
-                            resume_file_id: uuid.UUID | None = None) -> dict | None:
+                            resume_file_id: uuid.UUID | None = None,
+                            raw_text: str | None = None,
+                            parse_status: str | None = None,
+                            parse_error: str | None = None,
+                            reset_parse: bool = False) -> dict | None:
+    """Store the structured resume. CHANGED: also carries the raw PDF
+    text and the outcome of the automatic parse (``parse_status``:
+    manual | parsed | failed). ``reset_parse=True`` restores the
+    defaults when the user deletes the current resume."""
     if not is_available():
         return None
     try:
@@ -206,6 +214,16 @@ def upsert_extracted_resume(user_id: str | uuid.UUID, resume: dict,
             row.resume = resume
             if resume_file_id is not None:
                 row.resume_file_id = resume_file_id
+            if raw_text is not None:
+                row.raw_text = raw_text
+            if parse_status is not None:
+                row.parse_status = parse_status
+            if parse_error is not None:
+                row.parse_error = parse_error
+            if reset_parse:
+                row.raw_text = ""
+                row.parse_status = "manual"
+                row.parse_error = None
             db.flush()
             return dict(row.resume)
     except Exception as exc:  # noqa: BLE001

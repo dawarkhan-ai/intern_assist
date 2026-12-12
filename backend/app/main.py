@@ -25,6 +25,8 @@ API:
     GET  /me/applications               application history (own)
     GET  /me/applications/{sid}         one history entry (own)
     POST /applications                  start a run for a job URL
+    POST /applications/batch            NEW — queue up to 10 URLs, processed
+                                        one after another
     GET  /applications                  list sessions (own ones when authed)
     GET  /applications/{id}             session detail incl. event log
     POST /applications/{id}/resume      continue after a manual-action pause
@@ -41,12 +43,13 @@ cancelled by that same user. Without a token (or without DATABASE_URL)
 everything keeps working exactly as before.
 """
 
+import queue
 import threading
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from app import database
 from app import runner
@@ -66,7 +69,10 @@ from app.models import User
 from app.routers import auth as auth_router
 from app.routers import user_data
 from app.session_store import (
+    CANCELLED,
     COMPLETED,
+    QUEUED,
+    RUNNING,
     UnknownSessionError,
     owns_session,
     store,
@@ -130,6 +136,28 @@ class ApplicationCreate(BaseModel):
         if not value.lower().startswith(("http://", "https://")):
             raise ValueError("url must start with http:// or https://")
         return value
+
+
+class ApplicationBatchCreate(BaseModel):
+    """NEW — POST /applications/batch: queue up to 10 job URLs; they are
+    processed strictly one after another."""
+    urls: list[str] = Field(..., min_length=1, max_length=10)
+
+    @field_validator("urls")
+    @classmethod
+    def _validate_urls(cls, value: list[str]) -> list[str]:
+        cleaned = []
+        for url in value:
+            url = url.strip()
+            if not url:
+                continue
+            if not url.lower().startswith(("http://", "https://")):
+                raise ValueError(
+                    f"URL must start with http:// or https://: {url[:80]}")
+            cleaned.append(url)
+        if not cleaned:
+            raise ValueError("Provide at least one job URL.")
+        return cleaned
 
 
 # ---------------------------------------------------------------
@@ -197,6 +225,71 @@ def create_application(payload: ApplicationCreate,
     thread.start()
     logger.info("Started session %s for %s", session["id"], session["url"])
     return {"session": session}
+
+
+# ---------------------------------------------------------------
+# NEW — sequential queue (POST /applications/batch)
+#
+# Up to 10 URLs per batch; ONE worker thread processes them strictly
+# one after another. A queued run can be cancelled like any other —
+# the worker skips CANCELLED sessions when it reaches them.
+# ---------------------------------------------------------------
+
+_run_queue: "queue.Queue[tuple[str, str, str | None]]" = queue.Queue()
+_queue_worker_started = False
+_queue_worker_lock = threading.Lock()
+
+
+def _queue_worker() -> None:
+    while True:
+        session_id, url, user_id = _run_queue.get()
+        try:
+            try:
+                current = store.get_session(session_id)
+            except UnknownSessionError:
+                continue
+            if current["status"] == CANCELLED:
+                continue  # user cancelled while it was waiting
+            store.update_session(
+                session_id,
+                status=RUNNING,
+                message="Run started from the queue.",
+            )
+            # Runs synchronously here — that is the whole point: the
+            # next queued session only starts when this one is done.
+            _run_in_background(url, session_id, user_id)
+        finally:
+            _run_queue.task_done()
+
+
+def _ensure_queue_worker() -> None:
+    global _queue_worker_started
+    with _queue_worker_lock:
+        if not _queue_worker_started:
+            thread = threading.Thread(target=_queue_worker, daemon=True,
+                                      name="application-queue-worker")
+            thread.start()
+            _queue_worker_started = True
+
+
+@app.post("/applications/batch", status_code=202)
+def create_application_batch(payload: ApplicationBatchCreate,
+                             user: User | None = Depends(get_optional_user)):
+    """Queue up to 10 job URLs. Sessions are created in ``queued``
+    state and processed one after another by a single worker thread —
+    the next run starts only after the previous one finishes. Returns
+    202 with all created sessions; progress is visible via
+    GET /applications/{id} for each."""
+    user_id = str(user.id) if user else None
+    sessions = []
+    for url in payload.urls:
+        session = store.create_session(url, user_id=user_id, status=QUEUED)
+        sessions.append(session)
+        _run_queue.put((session["id"], session["url"], user_id))
+    _ensure_queue_worker()
+    logger.info("Queued %d session(s) for user %s",
+                len(sessions), user_id or "anonymous")
+    return {"sessions": sessions, "queued": len(sessions)}
 
 
 def _require_access(session_id: str,

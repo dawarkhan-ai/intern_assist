@@ -16,3 +16,4 @@ PyJWT>=2.8.0
 bcrypt>=4.1.0
 email-validator>=2.0.0
 python-multipart>=0.0.9
+PyMuPDF==1.24.0

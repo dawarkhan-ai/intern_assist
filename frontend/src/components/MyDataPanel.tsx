@@ -1,29 +1,27 @@
 /**
  * "My Data" tab — everything the backend stores for the logged-in user
  * in Neon PostgreSQL:
- *   - candidate profile (candidate_profile.json equivalent)
- *   - original resume PDF (upload / download / delete, stored as BYTEA)
- *   - extracted resume data (resume.json equivalent)
+ *   - candidate profile via a friendly FORM (ProfileForm) — no JSON
+ *     typing; CHANGED: can be auto-filled from the parsed resume
+ *   - original resume PDF upload — CHANGED: the backend now parses it
+ *     automatically (raw text + local-AI structured JSON); the parse
+ *     status is shown here with a retry button
+ *   - the parsed resume (view) produced by the automatic parse
  *   - AI eligibility evaluations recorded during your runs
  */
 
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useRef, useState, type ChangeEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import { isAuthError, useAuth } from '../useAuth'
+import ProfileForm from './ProfileForm'
+import {
+  emptyProfile,
+  normalizeProfile,
+  profileFromResume,
+  type CandidateProfile,
+} from './profileShape'
 import type { AIEvaluation } from '../types'
-
-function prettyJson(value: unknown): string {
-  return JSON.stringify(value, null, 2)
-}
-
-function parseJsonTextarea(text: string): Record<string, unknown> {
-  const parsed = JSON.parse(text) as unknown
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Expected a JSON object ({…}), not an array or scalar.')
-  }
-  return parsed as Record<string, unknown>
-}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -36,18 +34,21 @@ function formatDate(iso: string | null): string {
   return new Date(iso).toLocaleString()
 }
 
+const PARSE_LABELS: Record<string, { text: string; className: string }> = {
+  parsed: { text: 'Parsed ✓ — structured resume ready', className: 'parse-ok' },
+  failed: { text: 'Automatic parse failed', className: 'parse-failed' },
+  manual: { text: 'Not parsed yet (stored manually)', className: 'parse-manual' },
+}
+
 export default function MyDataPanel() {
   const { logout } = useAuth()
   const queryClient = useQueryClient()
   const fileInput = useRef<HTMLInputElement>(null)
 
-  const [profileText, setProfileText] = useState<string | null>(null)
+  const [profileDraft, setProfileDraft] = useState<CandidateProfile | null>(null)
   const [profileMsg, setProfileMsg] = useState<string | null>(null)
-
-  const [resumeText, setResumeText] = useState<string | null>(null)
-  const [resumeMsg, setResumeMsg] = useState<string | null>(null)
-
   const [uploadError, setUploadError] = useState<string | null>(null)
+  const [showParsedJson, setShowParsedJson] = useState(false)
 
   // When a session expires (or the DB is down) send the user back to login.
   function guardError(error: Error | null): string | null {
@@ -80,24 +81,24 @@ export default function MyDataPanel() {
     queryFn: api.getEvaluations,
   })
 
+  // The edited profile is a draft on top of the stored one — no effect
+  // needed: it falls back to the stored profile until the user (or the
+  // auto-fill) changes something. A 404 simply means "fresh user" —
+  // the form starts empty instead of hiding.
+  const storedProfile = profileQuery.data
+    ? normalizeProfile(profileQuery.data.profile)
+    : profileQuery.error instanceof ApiError && profileQuery.error.status === 404
+      ? emptyProfile()
+      : null
+  const profile = profileDraft ?? storedProfile
+
   const saveProfile = useMutation({
-    mutationFn: (profile: Record<string, unknown>) => api.putProfile(profile),
+    mutationFn: (next: CandidateProfile) => api.putProfile(next as Record<string, unknown>),
     onSuccess: () => {
       setProfileMsg('Saved ✓')
-      setProfileText(null)
       void queryClient.invalidateQueries({ queryKey: ['profile'] })
     },
     onError: (error: Error) => setProfileMsg(guardError(error)),
-  })
-
-  const saveExtracted = useMutation({
-    mutationFn: (resume: Record<string, unknown>) => api.putExtractedResume(resume),
-    onSuccess: () => {
-      setResumeMsg('Saved ✓')
-      setResumeText(null)
-      void queryClient.invalidateQueries({ queryKey: ['extracted'] })
-    },
-    onError: (error: Error) => setResumeMsg(guardError(error)),
   })
 
   const upload = useMutation({
@@ -105,13 +106,26 @@ export default function MyDataPanel() {
     onSuccess: () => {
       setUploadError(null)
       void queryClient.invalidateQueries({ queryKey: ['resumes'] })
+      void queryClient.invalidateQueries({ queryKey: ['extracted'] })
+    },
+    onError: (error: Error) => setUploadError(guardError(error)),
+  })
+
+  const reparse = useMutation({
+    mutationFn: api.reparseResume,
+    onSuccess: () => {
+      setUploadError(null)
+      void queryClient.invalidateQueries({ queryKey: ['extracted'] })
     },
     onError: (error: Error) => setUploadError(guardError(error)),
   })
 
   const removeResume = useMutation({
     mutationFn: api.deleteCurrentResume,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['resumes'] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['resumes'] })
+      void queryClient.invalidateQueries({ queryKey: ['extracted'] })
+    },
     onError: (error: Error) => setUploadError(guardError(error)),
   })
 
@@ -121,29 +135,15 @@ export default function MyDataPanel() {
     if (file) upload.mutate(file)
   }
 
-  const submitProfile = (event: FormEvent) => {
-    event.preventDefault()
-    setProfileMsg(null)
-    if (profileText === null) return
-    try {
-      saveProfile.mutate(parseJsonTextarea(profileText))
-    } catch (err) {
-      setProfileMsg(err instanceof Error ? err.message : 'Invalid JSON.')
-    }
-  }
-
-  const submitExtracted = (event: FormEvent) => {
-    event.preventDefault()
-    setResumeMsg(null)
-    if (resumeText === null) return
-    try {
-      saveExtracted.mutate(parseJsonTextarea(resumeText))
-    } catch (err) {
-      setResumeMsg(err instanceof Error ? err.message : 'Invalid JSON.')
-    }
-  }
-
   const currentResume = resumesQuery.data?.find((r) => r.is_current)
+  const parsed = extractedQuery.data
+  const parseInfo = PARSE_LABELS[parsed?.parse_status ?? 'manual'] ?? PARSE_LABELS.manual
+
+  const autoFillFromResume = () => {
+    if (!parsed?.resume) return
+    setProfileDraft(profileFromResume(parsed.resume))
+    setProfileMsg('Form auto-filled from your parsed resume — review and press Save.')
+  }
 
   const downloadPdf = async () => {
     setUploadError(null)
@@ -160,19 +160,22 @@ export default function MyDataPanel() {
     }
   }
 
-  const profileEditorValue =
-    profileText ?? (profileQuery.data ? prettyJson(profileQuery.data.profile) : '')
-  const resumeEditorValue =
-    resumeText ?? (extractedQuery.data ? prettyJson(extractedQuery.data.resume) : '')
+  const profileReady = profile !== null
+  const profileDirty =
+    profileDraft !== null &&
+    storedProfile !== null &&
+    JSON.stringify(profileDraft) !== JSON.stringify(storedProfile)
 
   return (
     <div className="panel-stack">
-      {/* ---------------- resume PDF ---------------- */}
+      {/* ---------------- resume PDF + automatic parse ---------------- */}
       <section className="card">
-        <h3 className="card-title">Resume PDF</h3>
+        <h3 className="card-title">Resume</h3>
         <p className="card-sub">
-          Stored as binary data in Neon. Runs started while you are logged in
-          upload <em>your</em> stored PDF automatically.
+          Upload your PDF once — the backend stores the original file, extracts
+          its text, and the local AI turns it into a structured resume
+          automatically. Runs started while you are logged in use{' '}
+          <em>your</em> stored PDF.
         </p>
         {resumesQuery.isLoading ? (
           <p className="dim">Loading…</p>
@@ -212,9 +215,52 @@ export default function MyDataPanel() {
             onClick={() => fileInput.current?.click()}
             disabled={upload.isPending}
           >
-            {upload.isPending ? 'Uploading…' : currentResume ? 'Replace PDF…' : 'Upload PDF…'}
+            {upload.isPending
+              ? 'Uploading & parsing…'
+              : currentResume
+                ? 'Replace PDF…'
+                : 'Upload PDF…'}
+          </button>
+          <button
+            className="btn btn-ghost"
+            onClick={() => reparse.mutate()}
+            disabled={!currentResume || reparse.isPending}
+            title="Re-run the automatic parse of the stored PDF"
+          >
+            {reparse.isPending ? 'Re-parsing…' : 'Re-parse'}
           </button>
         </div>
+
+        {/* parse status */}
+        {parsed &&
+          (parsed.parse_status === 'parsed' || parsed.parse_status === 'failed') && (
+            <div className={`parse-banner ${parseInfo.className}`}>
+              <span>{parseInfo.text}</span>
+              {parsed.parse_status === 'failed' && parsed.parse_error && (
+                <span className="parse-error">{parsed.parse_error}</span>
+              )}
+              {parsed.parse_status === 'parsed' && (
+                <button type="button" className="link" onClick={autoFillFromResume}>
+                  Auto-fill the profile form from this resume
+                </button>
+              )}
+            </div>
+          )}
+
+        {parsed?.parse_status === 'parsed' && (
+          <div className="parsed-view">
+            <button
+              type="button"
+              className="link"
+              onClick={() => setShowParsedJson((v) => !v)}
+            >
+              {showParsedJson ? 'Hide parsed resume JSON' : 'View parsed resume JSON'}
+            </button>
+            {showParsedJson && (
+              <pre className="json-view">{JSON.stringify(parsed.resume, null, 2)}</pre>
+            )}
+          </div>
+        )}
         {uploadError && (
           <p className="field-error" role="alert">
             {uploadError}
@@ -222,78 +268,48 @@ export default function MyDataPanel() {
         )}
       </section>
 
-      {/* ---------------- candidate profile ---------------- */}
+      {/* ---------------- candidate profile (form) ---------------- */}
       <section className="card">
         <h3 className="card-title">Candidate profile</h3>
         <p className="card-sub">
-          The data the form filler uses: name, contact, education, skills and
-          your saved answers. Same shape as <code>candidate_profile.json</code>.
+          The data the form filler uses. Fill it once — every run reuses it.
+          Tip: upload your resume first and press <strong>Auto-fill</strong>,
+          then just review.
         </p>
-        {profileQuery.error ? (
+        <p className="dim">
+          Last saved: {formatDate(profileQuery.data?.updated_at ?? null)}
+        </p>
+        {profileReady ? (
+          <>
+            <ProfileForm
+              value={profile as CandidateProfile}
+              onChange={(next) => {
+                setProfileDraft(next)
+                setProfileMsg(null)
+              }}
+            />
+            <div className="form-row">
+              <button
+                className="btn btn-primary"
+                type="button"
+                onClick={() => saveProfile.mutate(profile as CandidateProfile)}
+                disabled={saveProfile.isPending || !profileDirty}
+              >
+                {saveProfile.isPending ? 'Saving…' : 'Save profile'}
+              </button>
+              {profileMsg && <span className="save-msg">{profileMsg}</span>}
+            </div>
+          </>
+        ) : profileQuery.error &&
+          !(profileQuery.error instanceof ApiError &&
+            profileQuery.error.status === 404) ? (
           <p className="dim">
-            No profile yet — paste your JSON below and press Save.
+            Could not load the profile ({profileQuery.error.message}) — the
+            form appears once the backend answers.
           </p>
         ) : (
-          <p className="dim">
-            Last saved: {formatDate(profileQuery.data?.updated_at ?? null)}
-          </p>
+          <p className="dim">Loading profile…</p>
         )}
-        <form onSubmit={submitProfile}>
-          <textarea
-            className="json-editor"
-            spellCheck={false}
-            rows={10}
-            value={profileEditorValue}
-            onChange={(e) => setProfileText(e.target.value)}
-            placeholder='{"name": "…", "email": "…", "skills": ["…"], "answers": {}}'
-          />
-          <div className="form-row">
-            <button
-              className="btn btn-primary"
-              type="submit"
-              disabled={saveProfile.isPending || profileText === null}
-            >
-              {saveProfile.isPending ? 'Saving…' : 'Save profile'}
-            </button>
-            {profileMsg && <span className="save-msg">{profileMsg}</span>}
-          </div>
-        </form>
-      </section>
-
-      {/* ---------------- extracted resume ---------------- */}
-      <section className="card">
-        <h3 className="card-title">Extracted resume data</h3>
-        <p className="card-sub">
-          The structured resume the eligibility checker reads. Same shape as{' '}
-          <code>resume.json</code>.
-        </p>
-        {extractedQuery.error ? (
-          <p className="dim">Not stored yet — paste your structured resume below.</p>
-        ) : (
-          <p className="dim">
-            Last saved: {formatDate(extractedQuery.data?.extracted_at ?? null)}
-          </p>
-        )}
-        <form onSubmit={submitExtracted}>
-          <textarea
-            className="json-editor"
-            spellCheck={false}
-            rows={10}
-            value={resumeEditorValue}
-            onChange={(e) => setResumeText(e.target.value)}
-            placeholder='{"name": "…", "education": […], "skills": […], "experience": […]}'
-          />
-          <div className="form-row">
-            <button
-              className="btn btn-primary"
-              type="submit"
-              disabled={saveExtracted.isPending || resumeText === null}
-            >
-              {saveExtracted.isPending ? 'Saving…' : 'Save resume data'}
-            </button>
-            {resumeMsg && <span className="save-msg">{resumeMsg}</span>}
-          </div>
-        </form>
       </section>
 
       {/* ---------------- evaluations ---------------- */}

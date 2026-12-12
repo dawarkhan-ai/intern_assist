@@ -43,6 +43,7 @@ from app import db_service
 # Session statuses
 # ---------------------------------------------------------------
 PENDING = "pending"
+QUEUED = "queued"  # NEW — created by POST /applications/batch, waiting for the worker
 RUNNING = "running"
 AWAITING_MANUAL_ACTION = "awaiting_manual_action"
 COMPLETED = "completed"
@@ -94,20 +95,23 @@ class SessionStore:
     # -----------------------------------------------------------
     # CRUD
     # -----------------------------------------------------------
-    def create_session(self, url: str, user_id: str | None = None) -> dict:
+    def create_session(self, url: str, user_id: str | None = None,
+                       status: str = PENDING) -> dict:
         session_id = uuid.uuid4().hex[:12]
+        message = ("Session created, waiting to start." if status == PENDING
+                   else "Queued — waiting for earlier runs to finish.")
         session = {
             "id": session_id,
             "url": url,
             "user_id": user_id,
-            "status": PENDING,
+            "status": status,
             "current_page": None,
-            "last_message": "Session created, waiting to start.",
+            "last_message": message,
             "error": None,
             "result": None,
             "created_at": _now(),
             "updated_at": _now(),
-            "events": [{"at": _now(), "message": "Session created."}],
+            "events": [{"at": _now(), "message": message}],
         }
         with self._lock:
             self._sessions[session_id] = session

@@ -22,7 +22,6 @@ export default function App() {
     isLoading,
     pollError,
     health,
-    start,
     resume,
     cancel,
     dismiss,
@@ -151,11 +150,7 @@ export default function App() {
       <main className="app-main">
         {(!showTabs || tab === 'run') && (
           <>
-            <StartForm
-              isStarting={start.isPending}
-              error={start.error}
-              onSubmit={(url) => start.mutate(url)}
-            />
+            <StartForm onOpenRun={(sessionId) => setRunId(sessionId)} />
 
             {pollError && (
               <div className="card error-card" role="alert">

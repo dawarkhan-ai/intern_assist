@@ -11,11 +11,13 @@
 import type {
   ApplicationHistoryItem,
   AIEvaluation,
+  BatchStartResponse,
   CandidateProfileResponse,
   ExtractedResumeResponse,
   HealthResponse,
   ResumeFileMeta,
   RunResponse,
+  SessionListResponse,
   StartRunInput,
   TokenResponse,
   User,
@@ -118,6 +120,17 @@ export const api = {
   cancelRun: (id: string) =>
     request<RunResponse>(`/applications/${id}/cancel`, { method: 'POST' }),
 
+  /** NEW — POST /applications/batch — queue up to 10 job URLs, processed
+   *  one after another by the backend. */
+  startRunBatch: (urls: string[]) =>
+    request<BatchStartResponse>('/applications/batch', {
+      method: 'POST',
+      body: JSON.stringify({ urls }),
+    }),
+
+  /** NEW — GET /applications — session list (own ones when authed). */
+  listSessions: () => request<SessionListResponse>('/applications'),
+
   // ---------------------------------------------------------------
   // NEW — auth
   // ---------------------------------------------------------------
@@ -183,6 +196,11 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ resume }),
     }),
+
+  /** NEW — POST /me/resume/parse — re-run the automatic parse of the
+   *  current resume PDF (e.g. after the local model was down). */
+  reparseResume: () =>
+    request<ExtractedResumeResponse>('/me/resume/parse', { method: 'POST' }),
 
   getEvaluations: () => request<AIEvaluation[]>('/me/evaluations'),
 
