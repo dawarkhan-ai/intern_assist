@@ -521,3 +521,401 @@ body {
   font-size: 0.8rem;
   padding-top: 0.5rem;
 }
+
+/* ==================================================================
+   NEW — auth, tabs, user-data & history panels (Neon/JWT integration)
+   ================================================================== */
+
+/* ---------- generic helpers used by the new panels ---------- */
+
+.dim {
+  color: var(--text-dim);
+  font-size: 0.88rem;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.card-title {
+  margin: 0 0 0.3rem;
+  font-size: 1rem;
+}
+
+.card-sub {
+  margin: 0 0 0.8rem;
+  color: var(--text-dim);
+  font-size: 0.85rem;
+}
+
+.card-sub code {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: #9db9ff;
+}
+
+.btn-small {
+  padding: 0.35rem 0.75rem;
+  font-size: 0.82rem;
+}
+
+.btn-block {
+  width: 100%;
+}
+
+.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #9db9ff;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.chip-user {
+  color: var(--text);
+  border-color: rgba(79, 124, 255, 0.5);
+  font-family: var(--font);
+}
+
+.panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(0.8rem, 2vw, 1.25rem);
+}
+
+.form-row {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  margin-top: 0.6rem;
+}
+
+.save-msg {
+  color: #67d3a1;
+  font-size: 0.85rem;
+}
+
+/* ---------- auth screen ---------- */
+
+.auth-wrap {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  padding: clamp(0.5rem, 2vw, 1.5rem) 0;
+}
+
+.auth-card {
+  width: min(100%, 460px);
+  display: flex;
+  flex-direction: column;
+}
+
+.auth-title {
+  margin: 0 0 0.3rem;
+  font-size: 1.3rem;
+  letter-spacing: -0.02em;
+}
+
+.auth-sub {
+  margin: 0 0 1.1rem;
+  color: var(--text-dim);
+  font-size: 0.88rem;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.field span {
+  font-size: 0.85rem;
+  color: var(--text-dim);
+}
+
+.field-hint {
+  font-style: normal;
+  color: var(--text-dim);
+  font-size: 0.78rem;
+}
+
+.field input {
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+  padding: 0.7rem 0.9rem;
+  font-size: 0.95rem;
+}
+
+.field input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+
+.auth-switch {
+  margin: 1.1rem 0 0;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: 0.88rem;
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  margin: 1.1rem 0 0.9rem;
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.auth-guest-note {
+  margin: 0.6rem 0 0;
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  text-align: center;
+}
+
+/* ---------- tabs ---------- */
+
+.tabs {
+  display: flex;
+  gap: 0.4rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-weight: 600;
+  padding: 0.55rem 1rem;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab-active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+/* ---------- my data panel ---------- */
+
+.resume-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.resume-file {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resume-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.upload-row {
+  margin-top: 0.8rem;
+}
+
+.json-editor {
+  width: 100%;
+  min-height: 220px;
+  resize: vertical;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+  padding: 0.8rem;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.json-editor:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+
+.eval-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.eval-item {
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.7rem 0.9rem;
+}
+
+.eval-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.eval-head .dim {
+  margin-left: auto;
+  font-size: 0.78rem;
+}
+
+.badge-ok {
+  color: #67d3a1;
+  border-color: rgba(46, 168, 108, 0.55);
+}
+
+.badge-warn {
+  color: #f2c25c;
+  border-color: rgba(217, 155, 38, 0.55);
+}
+
+.eval-url {
+  display: block;
+  margin-top: 0.4rem;
+  color: #9db9ff;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.eval-url:hover {
+  text-decoration: underline;
+}
+
+.eval-reason {
+  margin: 0.4rem 0 0;
+  color: var(--text-dim);
+  font-size: 0.85rem;
+}
+
+/* ---------- history panel ---------- */
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.history-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.history-table th {
+  text-align: left;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.history-table td {
+  padding: 0.55rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.history-table tr:last-child td {
+  border-bottom: none;
+}
+
+.history-table a {
+  color: #9db9ff;
+  text-decoration: none;
+}
+
+.history-table a:hover {
+  text-decoration: underline;
+}
+
+.history-msg {
+  color: var(--text-dim);
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}
+
+.status-chip {
+  display: inline-block;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  padding: 0.15rem 0.6rem;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.status-completed {
+  color: #67d3a1;
+  border-color: rgba(46, 168, 108, 0.55);
+}
+
+.status-failed {
+  color: #ff9b9b;
+  border-color: rgba(224, 82, 82, 0.55);
+}
+
+.status-cancelled {
+  color: var(--text-dim);
+}
+
+.status-awaiting_manual_action {
+  color: #f2c25c;
+  border-color: rgba(217, 155, 38, 0.55);
+}
+
+.status-running,
+.status-pending {
+  color: #9db9ff;
+  border-color: rgba(79, 124, 255, 0.55);
+}
+
+@media (max-width: 640px) {
+  .resume-actions {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .history-msg {
+    max-width: none;
+  }
+}

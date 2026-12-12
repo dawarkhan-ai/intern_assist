@@ -1,3 +1,13 @@
+"""Eligibility check via the local Ollama model.
+
+CHANGED (Neon integration): on a *negative* verdict the function now
+returns the full result dict (``eligible=false`` + reason + matching
+score) instead of a bare ``None`` — the runner records it as an
+AIEvaluation row. The caller-visible contract stays "falsy/None → not
+eligible" because ``result["eligible"]`` is False in that case; only the
+reason/score are no longer dropped.
+"""
+
 import ollama
 import json
 
@@ -121,7 +131,8 @@ CANDIDATE PROFILE:
             logger.info("Due to: %s", result["reason"])
             logger.info("Matching Score: %s", result["matching_score"])
             logger.info("Application stopped: candidate is not eligible.")
-            return None
+            # CHANGED: keep the full verdict so the runner can store it.
+            return result
 
         logger.info("You are eligible.")
         logger.info("Due to: %s", result["reason"])

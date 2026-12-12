@@ -7,6 +7,7 @@ This module keeps that state in memory, in a thread-safe registry:
     session = {
         "id":            short unique id,
         "url":           job URL the run was started with,
+        "user_id":       owning user's UUID (None = legacy anonymous run),
         "status":        pending | running | awaiting_manual_action |
                          completed | failed | cancelled,
         "current_page":  which application page the flow is on,
@@ -22,11 +23,21 @@ The store also coordinates the human-in-the-loop pauses: the runner
 thread blocks in ``wait_for_resume()`` while the flow waits for manual
 fields, and an API call to ``resume_session()`` / ``cancel_session()``
 lets it continue or abort.
+
+NEW — Neon persistence & ownership:
+* Sessions carry the ``user_id`` of the authenticated user that started
+  them; the API uses ``owns_session()`` so users can only see/resume/
+  cancel their own runs (anonymous runs keep the old shared behaviour
+  for the legacy local UI).
+* Every create/update is mirrored into the ``application_history`` table
+  (best-effort — if Neon is down the in-memory store keeps working).
 """
 
 import threading
 import uuid
 from datetime import datetime, timezone
+
+from app import db_service
 
 # ---------------------------------------------------------------
 # Session statuses
@@ -53,6 +64,24 @@ class UnknownSessionError(KeyError):
     """Raised when an operation references a session id that does not exist."""
 
 
+class SessionOwnershipError(PermissionError):
+    """Raised when a user accesses a session owned by someone else."""
+
+
+def owns_session(session: dict, user_id: str | None) -> bool:
+    """True if ``user_id`` may access ``session``.
+
+    Rules: a session with an owner is only visible to that owner; a
+    session without an owner (legacy anonymous run from before the auth
+    integration) keeps the old behaviour and is visible to everyone, so
+    the existing UI/CLI flow is not broken.
+    """
+    owner = session.get("user_id")
+    if owner is None:
+        return True
+    return user_id is not None and str(owner) == str(user_id)
+
+
 class SessionStore:
     """Thread-safe in-memory registry of application sessions."""
 
@@ -65,11 +94,12 @@ class SessionStore:
     # -----------------------------------------------------------
     # CRUD
     # -----------------------------------------------------------
-    def create_session(self, url: str) -> dict:
+    def create_session(self, url: str, user_id: str | None = None) -> dict:
         session_id = uuid.uuid4().hex[:12]
         session = {
             "id": session_id,
             "url": url,
+            "user_id": user_id,
             "status": PENDING,
             "current_page": None,
             "last_message": "Session created, waiting to start.",
@@ -83,6 +113,7 @@ class SessionStore:
             self._sessions[session_id] = session
             self._resume_events[session_id] = threading.Event()
             self._outcomes[session_id] = None
+        self._mirror(session)
         return dict(session)
 
     def get_session(self, session_id: str) -> dict:
@@ -91,9 +122,16 @@ class SessionStore:
                 raise UnknownSessionError(session_id)
             return dict(self._sessions[session_id])
 
-    def list_sessions(self) -> list:
+    def list_sessions(self, user_id: str | None = None,
+                      owned_only: bool = False) -> list:
+        """All sessions, or (``owned_only=True``) only those owned by
+        ``user_id`` — used by GET /applications when a JWT is supplied."""
         with self._lock:
-            return [dict(s) for s in self._sessions.values()]
+            sessions = [dict(s) for s in self._sessions.values()]
+        if owned_only and user_id is not None:
+            sessions = [s for s in sessions
+                        if str(s.get("user_id")) == str(user_id)]
+        return sessions
 
     # -----------------------------------------------------------
     # Progress updates (used by the runner thread)
@@ -119,7 +157,19 @@ class SessionStore:
             if result is not None:
                 session["result"] = result
             session["updated_at"] = _now()
-            return dict(session)
+            snapshot = dict(session)
+        self._mirror(snapshot)
+        return snapshot
+
+    # -----------------------------------------------------------
+    # Neon mirror (best-effort — never breaks a live run)
+    # -----------------------------------------------------------
+    @staticmethod
+    def _mirror(session: dict) -> None:
+        try:
+            db_service.upsert_application_history(session)
+        except Exception:  # noqa: BLE001 — db_service already logs
+            pass
 
     # -----------------------------------------------------------
     # Human-in-the-loop coordination

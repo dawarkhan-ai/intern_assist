@@ -1,26 +1,36 @@
 """End-to-end application orchestration.
 
-    run_job_application(url, session_id=None, logger=None)
+    run_job_application(url, session_id=None, logger=None, user_id=None)
 
 Flow:
 
     1. Setup          open the job page in Chrome (visible window)
     2. Job details    jd_scrap → jd_parse (title, description, Apply button)
-    3. Data           load resume.json + candidate_profile.json (storage.py)
-    4. Eligibility    local AI check via Ollama (stop when not eligible)
+    3. Data           load resume.json + candidate_profile.json (storage.py;
+                      NEW: per-user rows from Neon when user_id is given)
+    4. Eligibility    local AI check via Ollama (stop when not eligible;
+                      NEW: the verdict is persisted as an AIEvaluation)
     5. Application    click Apply, then walk page by page, filling fields.
                       Whenever the flow needs a human (manual fields,
                       final Submit review) the session goes to
                       ``awaiting_manual_action`` and the thread blocks
                       until POST /applications/{id}/resume. The tool
                       still never submits by itself.
+
+CHANGED (Neon integration):
+* ``user_id``: candidate data is loaded for that user from Neon (the
+  legacy data/ files are the fallback), the resume PDF for upload
+  widgets comes from the user's stored BYTEA version, and every
+  eligibility verdict is written to ``ai_evaluations``.
+* The session store mirrors run progress into ``application_history``
+  automatically; nothing extra to call here.
 """
 
 import json
 
 from playwright.sync_api import sync_playwright
 
-from app import storage
+from app import db_service, storage
 from app.config import (
     HEADLESS_BROWSER,
     MANUAL_PAUSE_TIMEOUT_SECONDS,
@@ -71,12 +81,13 @@ def _make_interact_cb(session_id: str):
 
 
 def run_job_application(url: str, session_id: str | None = None,
-                        logger=None) -> dict:
+                        logger=None, user_id: str | None = None) -> dict:
     """Run the full scrape → eligibility → apply flow for one job URL.
 
     Returns a summary dict. Progress (and pauses) are reported to the
     session store when ``session_id`` is given; without a session id it
-    behaves like the CLI runner.
+    behaves like the CLI runner. With ``user_id`` the candidate data
+    comes from that user's Neon rows.
     Raises on failure (the caller records the error).
     """
     logger = logger or get_logger()
@@ -128,11 +139,12 @@ def run_job_application(url: str, session_id: str | None = None,
 
             _check_cancelled()
 
-            # 3. Candidate data — storage layer.
-            resume_data = storage.load_resume()
+            # 3. Candidate data — storage layer (Neon per-user rows with
+            #    the legacy data/ files as fallback).
+            resume_data = storage.load_resume(user_id=user_id)
             logger.info("Resume fetched successfully.")
 
-            candidate_profile = storage.load_candidate_profile()
+            candidate_profile = storage.load_candidate_profile(user_id=user_id)
             logger.info("Candidate profile fetched successfully.")
 
             # 4. Eligibility check via the local AI model.
@@ -141,7 +153,7 @@ def run_job_application(url: str, session_id: str | None = None,
                     session_id, message="Checking eligibility (local AI)…"
                 )
             logger.info("Checking eligibility…")
-            eligible = check_eligibility(
+            eligibility_result = check_eligibility(
                 json.dumps(web_data, indent=4),
                 json.dumps(resume_data, indent=4),
                 json.dumps(candidate_profile, indent=4),
@@ -149,10 +161,19 @@ def run_job_application(url: str, session_id: str | None = None,
                 model=OLLAMA_MODEL,
             )
             logger.info("Eligibility check done.")
-            _check_cancelled()
-            summary["eligible"] = bool(eligible)
 
-            if eligible is None:
+            # NEW — persist the AI verdict (never raises; skipped silently
+            # when Neon is unavailable).
+            db_service.record_evaluation(
+                user_id, session_id, url, OLLAMA_MODEL, eligibility_result,
+            )
+
+            _check_cancelled()
+            summary["eligible"] = bool(
+                eligibility_result and eligibility_result.get("eligible")
+            )
+
+            if not summary["eligible"]:
                 # Not eligible — the checker already logged the reason.
                 summary["stopped"] = "not_eligible"
                 if session_id:
@@ -175,10 +196,12 @@ def run_job_application(url: str, session_id: str | None = None,
             click_apply_button(page, web_data["apply_actions"])
             logger.info("Apply button clicked.")
 
-            # resume.pdf is only needed when a form has an upload widget;
-            # a missing PDF must not kill runs that never upload it.
+            # The resume PDF (user's stored BYTEA version when user_id is
+            # given, legacy file otherwise) is only needed when a form has
+            # an upload widget; a missing PDF must not kill runs that
+            # never upload it.
             try:
-                resume_path = str(storage.resume_pdf_path())
+                resume_path = str(storage.resume_pdf_path(user_id=user_id))
             except storage.StorageError as exc:
                 logger.warning("%s — resume upload will be skipped.", exc)
                 resume_path = None

@@ -5,6 +5,10 @@
  *  - exposes start / resume / cancel mutations
  *  - remembers the active run id in localStorage, so refreshing the
  *    page reattaches to the run still going in the Chrome window
+ *
+ * CHANGED (Neon/JWT integration): the api layer sends the logged-in
+ * user's bearer token automatically, so runs started here belong to
+ * that user; setRunId is exposed for the History tab to reattach.
  */
 
 import { useCallback, useEffect, useState } from 'react'
@@ -105,5 +109,7 @@ export function useRun() {
     resume: resumeMutation,
     cancel: cancelMutation,
     dismiss,
+    /** NEW — used by the History tab to reattach to a stored session. */
+    setRunId,
   }
 }

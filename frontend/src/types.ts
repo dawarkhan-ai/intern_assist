@@ -1,5 +1,6 @@
 /**
- * Types mirroring the backend's session_store.py shapes.
+ * Types mirroring the backend's session_store.py shapes + the
+ * Neon/JWT integration (users, profiles, resumes, evaluations, history).
  */
 
 export type RunStatus =
@@ -29,6 +30,8 @@ export interface RunResult {
 export interface Run {
   id: string
   url: string
+  /** UUID of the owning user — null for anonymous (legacy) runs. */
+  user_id: string | null
   status: RunStatus
   current_page: number | null
   last_message: string
@@ -52,10 +55,73 @@ export interface HealthResponse {
   headless_browser: boolean
   max_application_pages: number
   manual_pause_timeout_seconds: number
+  /** NEW — "connected" | "unavailable" */
+  database?: string
+  auth?: string
 }
 
 export interface StartRunInput {
   url: string
+}
+
+// ----- NEW — auth -----
+
+export interface User {
+  id: string
+  email: string
+  full_name: string | null
+  created_at: string
+}
+
+export interface TokenResponse {
+  access_token: string
+  token_type: string
+}
+
+// ----- NEW — user data -----
+
+export interface CandidateProfileResponse {
+  profile: Record<string, unknown>
+  updated_at: string | null
+}
+
+export interface ResumeFileMeta {
+  id: string
+  filename: string
+  content_type: string
+  file_size: number
+  is_current: boolean
+  uploaded_at: string
+}
+
+export interface ExtractedResumeResponse {
+  resume: Record<string, unknown>
+  extracted_at: string | null
+}
+
+export interface AIEvaluation {
+  id: string
+  session_id: string | null
+  job_url: string
+  model: string
+  eligible: boolean | null
+  reason: string | null
+  matching_score: number | null
+  raw_result: Record<string, unknown> | null
+  created_at: string
+}
+
+export interface ApplicationHistoryItem {
+  session_id: string
+  job_url: string
+  status: RunStatus
+  current_page: number | null
+  last_message: string | null
+  error: string | null
+  result: RunResult | null
+  events: RunEvent[] | null
+  created_at: string
+  updated_at: string
 }
 
 // ----- Status groups -----

@@ -1,12 +1,24 @@
 /**
  * All backend calls live here. The base URL comes from .env:
  *   VITE_API_URL=http://localhost:8000
+ *
+ * NEW (Neon/JWT integration): a bearer token can be registered via
+ * setAuthToken() — the auth context does this at startup — and is sent
+ * as `Authorization: Bearer …` on every request. Without a token the
+ * legacy anonymous behaviour is kept (runs are shared, not persisted).
  */
 
 import type {
+  ApplicationHistoryItem,
+  AIEvaluation,
+  CandidateProfileResponse,
+  ExtractedResumeResponse,
   HealthResponse,
+  ResumeFileMeta,
   RunResponse,
   StartRunInput,
+  TokenResponse,
+  User,
 } from './types'
 
 const API_URL: string = import.meta.env.VITE_API_URL ?? 'http://localhost:8000'
@@ -21,12 +33,31 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+/** Module-level bearer token (set by the auth context). */
+let authToken: string | null = null
+
+export function setAuthToken(token: string | null) {
+  authToken = token
+}
+
+type ExtraOptions = RequestInit & { raw?: boolean }
+
+async function request<T>(path: string, options: ExtraOptions = {}): Promise<T> {
+  const { raw, ...fetchOptions } = options
+  const headers = new Headers(fetchOptions.headers)
+  // JSON is the default; FormData / blob requests must not set it.
+  if (!headers.has('Content-Type') && !(fetchOptions.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json')
+  }
+  if (authToken) {
+    headers.set('Authorization', `Bearer ${authToken}`)
+  }
+
   let response: Response
   try {
     response = await fetch(`${API_URL}${path}`, {
-      headers: { 'Content-Type': 'application/json' },
-      ...options,
+      ...fetchOptions,
+      headers,
     })
   } catch {
     // fetch only throws on network-level problems (backend down, CORS…)
@@ -49,14 +80,27 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     throw new ApiError(response.status, detail)
   }
 
+  if (raw) {
+    // 204 No Content and similar — nothing to parse.
+    return undefined as T
+  }
   return (await response.json()) as T
+}
+
+/** OAuth2 password form → JSON body converter for POST /auth/login. */
+function loginForm(email: string, password: string): URLSearchParams {
+  const form = new URLSearchParams()
+  form.set('username', email) // OAuth2 field name; the email is the username
+  form.set('password', password)
+  return form
 }
 
 export const api = {
   /** Service up + active backend config (used for the header chip). */
   getHealth: () => request<HealthResponse>('/health'),
 
-  /** POST /applications — start filling the form for a job URL. */
+  /** POST /applications — start filling the form for a job URL.
+   *  With a token the run (and its data) belongs to the logged-in user. */
   startRun: (input: StartRunInput) =>
     request<RunResponse>('/applications', {
       method: 'POST',
@@ -73,6 +117,76 @@ export const api = {
   /** POST /applications/{id}/cancel — abort a run. */
   cancelRun: (id: string) =>
     request<RunResponse>(`/applications/${id}/cancel`, { method: 'POST' }),
+
+  // ---------------------------------------------------------------
+  // NEW — auth
+  // ---------------------------------------------------------------
+  signup: (email: string, password: string, fullName: string | null) =>
+    request<User>('/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, full_name: fullName }),
+    }),
+
+  login: (email: string, password: string) =>
+    request<TokenResponse>('/auth/login', {
+      method: 'POST',
+      // OAuth2PasswordRequestForm — x-www-form-urlencoded, not JSON
+      body: loginForm(email, password),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    }),
+
+  me: () => request<User>('/auth/me'),
+
+  // ---------------------------------------------------------------
+  // NEW — user data (all scoped to the token's user)
+  // ---------------------------------------------------------------
+  getProfile: () => request<CandidateProfileResponse>('/me/profile'),
+
+  putProfile: (profile: Record<string, unknown>) =>
+    request<CandidateProfileResponse>('/me/profile', {
+      method: 'PUT',
+      body: JSON.stringify({ profile }),
+    }),
+
+  listResumes: () => request<ResumeFileMeta[]>('/me/resume'),
+
+  uploadResume: (file: File) => {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    return request<ResumeFileMeta>('/me/resume', {
+      method: 'POST',
+      body: form,
+    })
+  },
+
+  /** Fetch the current resume PDF as a Blob (for download / preview). */
+  downloadResumePdf: async (): Promise<Blob> => {
+    const headers = new Headers()
+    if (authToken) headers.set('Authorization', `Bearer ${authToken}`)
+    let response: Response
+    try {
+      response = await fetch(`${API_URL}/me/resume/pdf`, { headers })
+    } catch {
+      throw new ApiError(0, `Cannot reach backend at ${API_URL}.`)
+    }
+    if (!response.ok) throw new ApiError(response.status, 'Resume PDF not available.')
+    return response.blob()
+  },
+
+  deleteCurrentResume: () =>
+    request<void>('/me/resume/current', { method: 'DELETE', raw: true }),
+
+  getExtractedResume: () => request<ExtractedResumeResponse>('/me/resume/extracted'),
+
+  putExtractedResume: (resume: Record<string, unknown>) =>
+    request<ExtractedResumeResponse>('/me/resume/extracted', {
+      method: 'PUT',
+      body: JSON.stringify({ resume }),
+    }),
+
+  getEvaluations: () => request<AIEvaluation[]>('/me/evaluations'),
+
+  getHistory: () => request<ApplicationHistoryItem[]>('/me/applications'),
 }
 
 export { API_URL }
