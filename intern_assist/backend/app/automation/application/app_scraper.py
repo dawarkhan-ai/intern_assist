@@ -547,20 +547,36 @@ def app_scrap(page):
                         )
                         : null;
 
-                    return {
+                const optionSelector = item.id
+                    ? `#${escapeCSS(item.id)}`
+                    : (
+                        item.name
+                        // A bare input[name=...] matches EVERY option of
+                        // the group (same name) — strict-mode violation,
+                        // the fill failed. Pin it with the nth index of
+                        // THIS option among its name-mates.
+                        ? `input[name="${escapeCSS(item.name)}"] >> nth=${
+                            [...document.querySelectorAll(
+                                `input[name="${escapeCSS(item.name)}"]`
+                            )].indexOf(item)
+                        }`
+                        : getSelector(item)
+                    );
 
-                        label:
-                            getText(optionLabel) ||
-                            item.getAttribute("aria-label") ||
-                            getText(item.parentElement),
+                return {
 
-                        value: item.value,
+                    label:
+                        getText(optionLabel) ||
+                        item.getAttribute("aria-label") ||
+                        getText(item.parentElement),
 
-                        selected: item.checked,
+                    value: item.value,
 
-                        selector: getSelector(item)
+                    selected: item.checked,
 
-                    };
+                    selector: optionSelector
+
+                };
 
                 });
 
@@ -577,17 +593,19 @@ def app_scrap(page):
 
                     id: null,
 
-                    selector: name
-                        ? (
-                            questionContainer &&
-                            getContainerSelector(questionContainer)
-                            ? (
-                                `${getContainerSelector(questionContainer)} ` +
-                                `input[name="${escapeCSS(name)}"]`
-                            )
-                            : `input[name="${escapeCSS(name)}"]`
-                        )
-                        : getSelector(el),
+                    selector: (
+                        options.length && options[0].selector
+                    )
+                    // The GROUP field's selector must also be unique:
+                    // input[name=X] matches every option of the group,
+                    // count() > 1 made the filler abort the whole
+                    // question. Reuse the first option's pinned selector.
+                    ? options[0].selector
+                    : (
+                        name
+                            ? `input[name="${escapeCSS(name)}"]`
+                            : getSelector(el)
+                    ),
 
                     required: group.some(item =>
                         isRequired(item, questionContainer)

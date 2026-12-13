@@ -75,6 +75,113 @@ def _clean(value):
     return value
 
 
+def _rebalance_sections(resume: dict) -> dict:
+    """Fix the section mix-ups the small local model makes.
+
+    The local model regularly swaps sections — most often PROJECTS land
+    in EXPERIENCE (a project row with no company reads like a job) —
+    and those rows then fill the wrong profile sections end-to-end
+    (store_resume → profile auto-fill → form filler). Detect each row
+    by what it actually contains and move it to the section it belongs:
+
+      - experience row: needs a real employer-ish value (company /
+        employer / organization) — a "company" that is just a
+        technology/name reference is not a job;
+      - project row: has technologies / a name but no employer;
+      - education row: has institution + (degree | year).
+
+    Rows are only MOVED, never invented or dropped; ambiguous rows
+    stay where the model put them.
+    """
+    _TECH_HINTS = ("tech", "stack", "tool", "language", "framework")
+
+    def _text(val) -> str:
+        return str(val or "").strip().lower()
+
+    def _looks_like_project(row: dict) -> bool:
+        # technologies / tech_stack / tech …
+        if any(k in row for k in ("technologies", "tech_stack", "tools")):
+            return True
+        for key, val in row.items():
+            if any(h in _text(key) for h in _TECH_HINTS) and val:
+                return True
+        return False
+
+    def _looks_like_experience(row: dict) -> bool:
+        company = _text(row.get("company") or row.get("employer")
+                        or row.get("organization") or row.get("organisation"))
+        role = _text(row.get("role") or row.get("title")
+                     or row.get("position") or row.get("job_title"))
+        return bool(company and role)
+
+    def _looks_like_education(row: dict) -> bool:
+        institution = _text(row.get("institution") or row.get("school")
+                            or row.get("university") or row.get("college"))
+        degree = _text(row.get("degree") or row.get("qualification"))
+        year = _text(row.get("year"))
+        return bool(institution and (degree or year))
+
+    experience = [r for r in resume.get("experience", [])
+                  if isinstance(r, dict)]
+    projects = [r for r in resume.get("projects", [])
+                if isinstance(r, dict)]
+    education = [r for r in resume.get("education", [])
+                 if isinstance(r, dict)]
+
+    # 1. experience rows that are actually projects
+    kept_experience = []
+    for row in experience:
+        if not _looks_like_experience(row) and _looks_like_project(row):
+            # normalize onto the project keys
+            projects.append({
+                "name": row.get("name") or row.get("role") or row.get("title")
+                        or row.get("project_name") or "",
+                "description": row.get("description") or row.get("summary")
+                                or "",
+                "technologies": row.get("technologies")
+                if isinstance(row.get("technologies"), list) else [],
+            })
+        else:
+            kept_experience.append(row)
+
+    # 2. project rows that are actually experience entries
+    kept_projects = []
+    for row in projects:
+        if _looks_like_experience(row) and not _looks_like_project(row):
+            kept_experience.append({
+                "role": row.get("role") or row.get("title")
+                        or row.get("position") or row.get("name") or "",
+                "company": row.get("company") or row.get("employer")
+                            or row.get("organization") or "",
+                "duration": row.get("duration") or row.get("period") or "",
+                "description": row.get("description") or "",
+            })
+        else:
+            kept_projects.append(row)
+
+    # 3. education rows that are really experience (institution+degree
+    #    but with a role/company — the model mixing them up)
+    kept_education = []
+    for row in education:
+        if _looks_like_experience(row) and not _looks_like_education(row):
+            kept_experience.append({
+                "role": row.get("role") or row.get("title")
+                        or row.get("position") or row.get("degree") or "",
+                "company": row.get("company")
+                            or row.get("employer")
+                            or row.get("institution") or "",
+                "duration": row.get("year") or row.get("duration") or "",
+                "description": row.get("description") or "",
+            })
+        else:
+            kept_education.append(row)
+
+    resume["experience"] = kept_experience
+    resume["projects"] = kept_projects
+    resume["education"] = kept_education
+    return resume
+
+
 def _shape(result: dict) -> dict:
     """Force the parsed dict into the resume.json shape (defensive —
     the model sometimes adds or nests keys)."""
@@ -112,6 +219,7 @@ def _shape(result: dict) -> dict:
         "projects": _list_of_dicts("projects"),
         "certifications": _list_of_dicts("certifications"),
     }
+    shaped = _rebalance_sections(shaped)
     return shaped
 
 

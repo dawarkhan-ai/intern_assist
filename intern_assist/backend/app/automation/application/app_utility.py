@@ -29,6 +29,9 @@ __all__ = [
 # ==========================================
 PORTAL_CONFIG = {
     "resume_file_input": ".resume-upload-wrapper input[type='file']",
+    # Generic ATS fallback — the scraper's resume_upload block carries
+    # the exact selector of THIS page's file input.
+    "generic_resume_file_input": "input[type='file']",
     "uploaded_file_name": ".has-resume .uploadedFileName",
     "download_file_link": ".has-resume a.downloadFile[href]",
     "email_edit_button": "button.communication-channel__value-email-edit",
@@ -777,7 +780,9 @@ def pick_visible_button(page, buttons):
     """Pick the first visible+enabled button from the buttons list.
 
     Sticky headers/footers can contain two next buttons — the hidden
-    one must not win. Returns None when none is visible.
+    one must not win. Returns the button dict (augmented with the
+    VISIBLE match's index so the click lands on exactly that element,
+    never on a hidden first DOM match) or None when none is visible.
     """
     for button in buttons or []:
         if not isinstance(button, dict):
@@ -793,7 +798,9 @@ def pick_visible_button(page, buttons):
             for i in range(locator.count()):
                 candidate = locator.nth(i)
                 if candidate.is_visible() and candidate.is_enabled():
-                    return button
+                    out = dict(button)
+                    out["selector"] = f"({selector}) >> nth={i}"
+                    return out
         except Exception:
             continue
     return None
@@ -820,14 +827,21 @@ def click_next_button(page, button_data, logger):
             logger.warning("Button selector missing.")
             return False
 
-        button = page.locator(selector).first
+        button = page.locator(selector)
 
-        if not button.is_visible():
-            logger.warning("Next button is not visible.")
-            return False
+        # A selector like "button:has-text(Next)" can match several
+        # nodes (sticky header + footer). The OLD code took .first —
+        # when that one was hidden/disabled the click failed even
+        # though a visible copy existed. Use the first VISIBLE match.
+        target = None
+        for i in range(button.count()):
+            candidate = button.nth(i)
+            if candidate.is_visible() and candidate.is_enabled():
+                target = candidate
+                break
 
-        if not button.is_enabled():
-            logger.warning("Next button is disabled.")
+        if target is None:
+            logger.warning("Next button is not visible/enabled.")
             return False
 
         # Capture current page state
@@ -840,7 +854,7 @@ def click_next_button(page, button_data, logger):
         ).count()
 
         # Click button
-        button.click(timeout=10000)
+        target.click(timeout=10000)
         logger.info("Next button click attempted.")
 
         # Wait for possible SPA or normal navigation

@@ -24,7 +24,7 @@ from app.automation.application.app_utility import (
 
 def run_application_flow(page, resume_data, candidate_profile, logger,
                          resume_path=None, max_pages=15,
-                         interact_cb=None, model=None):
+                         interact_cb=None, model=None, context=None):
     def _pause(message):
         if interact_cb is not None:
             interact_cb(message)
@@ -35,9 +35,42 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
     # through from app.config so .env can change it in one place.
     ai_model = model or OLLAMA_MODEL
 
+    last_url = page.url
+
+    def _current_form_page():
+        """Follow the form when it moves to a NEW tab/window.
+
+        Some portals submit the form into a fresh tab on every step
+        (target=submit / window.open). The old loop kept filling the
+        ORIGINAL page — after the first submit nothing was filled
+        anymore. Always re-resolve which page holds the form and switch
+        to it before scraping.
+        """
+        if context is None:
+            return page
+        try:
+            pages = context.pages
+        except Exception:  # noqa: BLE001
+            return page
+        if len(pages) < 2:
+            return page
+        # The form page is the last non-blank tab that is NOT the
+        # original listing page.
+        for candidate in reversed(pages):
+            url = (candidate.url or "").strip()
+            if url and url != last_url:
+                if candidate is not page:
+                    logger.info(
+                        "Form moved to another tab — following: %s", url)
+                return candidate
+        return page
+
     for page_no in range(1, max_pages + 1):
         logger.info("=========== PAGE %d/%d ===========", page_no, max_pages)
         try:
+            # 0. Follow the form into a new tab when it moved there.
+            page = _current_form_page()
+
             # 1. Scrape + parse
             scraped_output = app_scrap(page)
             parsed_output = app_parse(scraped_output)
@@ -142,8 +175,10 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
                 )
                 continue
 
-            # Transition confirmed; brief settle time.
+            # Transition confirmed; brief settle time, then remember the
+            # URL so the next iteration can detect a tab move.
             page.wait_for_timeout(1500)
+            last_url = page.url
 
         except KeyboardInterrupt:
             raise

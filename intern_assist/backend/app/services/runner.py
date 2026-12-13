@@ -17,13 +17,20 @@ Flow:
                       until POST /applications/{id}/resume. The tool
                       still never submits by itself.
 
-CHANGED (Neon integration):
-* ``user_id``: candidate data is loaded for that user from Neon (the
-  legacy data/ files are the fallback), the resume PDF for upload
-  widgets comes from the user's stored BYTEA version, and every
-  eligibility verdict is written to ``ai_evaluations``.
-* The session store mirrors run progress into ``application_history``
-  automatically; nothing extra to call here.
+CHANGED (browser lifecycle — the three long-standing browser bugs):
+* Launch flags (``--start-maximized``, ``--disable-gpu``,
+  ``--disable-dev-shm-usage`` …) and ``no_viewport=True``: the window
+  used to open half-drawn at a fixed 1280x720 and lag on Linux.
+* ``context.close()`` AND ``browser.close()`` now run in a ``finally``
+  on EVERY exit path (success, not-eligible, cancel, timeout, error) —
+  before, only the success path closed the context and the Chrome
+  window/process stayed open after the submit.
+* After the Apply click the form often opens in a NEW tab
+  (``target="_blank"``). The flow used to keep scraping the original
+  job-listing page, so the first application page never filled.
+  ``_switch_to_application_page()`` picks the new tab up and continues
+  there; a failed Apply click now pauses for the user instead of
+  walking a page with no form.
 """
 
 import json
@@ -56,6 +63,26 @@ from app.automation.application import click_apply_button, run_application_flow
 logger = get_logger()
 
 
+# Chrome flags for a stable, responsive automation window:
+#   --start-maximized                    window opens full-size
+#   --disable-gpu                        software rendering glitches
+#                                        (half-drawn window) go away
+#   --disable-dev-shm-usage              /dev/shm limits in containers
+#                                        made pages lag/freeze
+#   --no-first-run / --no-default-…      no first-run dialogs over the form
+#   --disable-background-networking / --disable-sync
+#                                        fewer competing requests → snappier
+_BROWSER_LAUNCH_ARGS = [
+    "--start-maximized",
+    "--disable-gpu",
+    "--disable-dev-shm-usage",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-background-networking",
+    "--disable-sync",
+]
+
+
 class ApplicationCancelled(Exception):
     """Raised when a run is cancelled or its manual-action wait times out."""
 
@@ -79,6 +106,59 @@ def _make_interact_cb(session_id: str):
                 "run aborted."
             )
     return interact
+
+
+def _close_quietly(resource, label: str) -> None:
+    """Best-effort close — one closer failing must not hide the next."""
+    if resource is None:
+        return
+    try:
+        resource.close()
+    except Exception as exc:  # noqa: BLE001 — cleanup must never raise
+        logger.warning("Could not close %s: %s", label, exc)
+
+
+def _switch_to_application_page(context, page, logger):
+    """After the Apply click the application form often opens in a NEW
+    tab (``target="_blank"`` / window.open). The old flow kept scraping
+    the ORIGINAL job-listing page, so the first application page never
+    got filled. Give the tab a moment, pick it up (skipping blank
+    pop-ups), wait for it to load and return the page to continue on.
+    """
+    try:
+        page.wait_for_timeout(1500)
+    except Exception:  # noqa: BLE001 — page may be mid-navigation
+        pass
+
+    try:
+        pages = context.pages
+    except Exception:  # noqa: BLE001
+        return page
+
+    others = [p for p in pages if p is not page]
+    if not others:
+        return page  # same-tab navigation (or overlay) — keep the page
+
+    # Prefer the newest non-blank tab; ad/blank pop-ups are skipped.
+    new_page = None
+    for candidate in reversed(others):
+        url = candidate.url or ""
+        if url and not url.startswith("about:"):
+            new_page = candidate
+            break
+    if new_page is None:
+        return page
+
+    try:
+        new_page.wait_for_load_state("domcontentloaded", timeout=20000)
+    except Exception:  # noqa: BLE001 — slow portal, continue anyway
+        pass
+
+    logger.info(
+        "Apply opened a new tab — continuing the application there: %s",
+        new_page.url,
+    )
+    return new_page
 
 
 def run_job_application(url: str, session_id: str | None = None,
@@ -106,126 +186,166 @@ def run_job_application(url: str, session_id: str | None = None,
         store.update_session(session_id, status=RUNNING,
                              message="Starting browser…")
 
+    interact_cb = _make_interact_cb(session_id) if session_id else None
+
     summary = {"url": url, "eligible": None, "pages_filled": 0,
                "final_review": False}
 
     try:
         with sync_playwright() as p:
-            # 1. Setup — visible Chrome window: the user has to complete
-            #    manual fields and click the final Submit themselves.
-            #    `channel="chrome"` needs a real Google Chrome install; if
-            #    it is missing, fall back to Playwright's bundled Chromium
-            #    so the tool still runs out of the box.
+            browser = None
+            context = None
             try:
-                browser = p.chromium.launch(
-                    channel="chrome",
-                    headless=HEADLESS_BROWSER,
-                )
-                logger.info("Browser: Google Chrome.")
-            except Exception:
-                browser = p.chromium.launch(headless=HEADLESS_BROWSER)
-                logger.info(
-                    "Google Chrome not found — using bundled Chromium."
-                )
-            context = browser.new_context()
-            page = context.new_page()
-            page.goto(url)
-            _check_cancelled()
+                # 1. Setup — visible Chrome window: the user has to complete
+                #    manual fields and click the final Submit themselves.
+                #    `channel="chrome"` needs a real Google Chrome install; if
+                #    it is missing, fall back to Playwright's bundled Chromium
+                #    so the tool still runs out of the box.
+                try:
+                    browser = p.chromium.launch(
+                        channel="chrome",
+                        headless=HEADLESS_BROWSER,
+                        args=_BROWSER_LAUNCH_ARGS,
+                    )
+                    logger.info("Browser: Google Chrome.")
+                except Exception:
+                    browser = p.chromium.launch(
+                        headless=HEADLESS_BROWSER,
+                        args=_BROWSER_LAUNCH_ARGS,
+                    )
+                    logger.info(
+                        "Google Chrome not found — using bundled Chromium."
+                    )
+                # no_viewport → the page renders in the real (maximized)
+                # window. The old default 1280x720 viewport made the
+                # browser look "half open" next to a maximized window.
+                context = browser.new_context(no_viewport=True)
+                page = context.new_page()
+                # domcontentloaded instead of the default 'load': heavy
+                # job boards keep trackers/ads loading for minutes and
+                # the run timed out before the form even appeared.
+                page.goto(url, wait_until="domcontentloaded",
+                          timeout=60000)
+                _check_cancelled()
 
-            # 2. Job details — scrape and parse the job post.
-            raw_web_data = jd_scrap(page)
-            logger.info("Raw web data scraped.")
+                # 2. Job details — scrape and parse the job post.
+                raw_web_data = jd_scrap(page)
+                logger.info("Raw web data scraped.")
 
-            web_data = jd_parse(page, raw_web_data)
-            logger.info("Web data parsed.")
-            if session_id:
-                store.update_session(
-                    session_id, message="Job page scraped and parsed."
-                )
-
-            _check_cancelled()
-
-            # 3. Candidate data — storage layer (Neon per-user rows with
-            #    the legacy data/ files as fallback).
-            resume_data = storage.load_resume(user_id=user_id)
-            logger.info("Resume fetched successfully.")
-
-            candidate_profile = storage.load_candidate_profile(user_id=user_id)
-            logger.info("Candidate profile fetched successfully.")
-
-            # 4. Eligibility check via the local AI model.
-            if session_id:
-                store.update_session(
-                    session_id, message="Checking eligibility (local AI)…"
-                )
-            logger.info("Checking eligibility…")
-            eligibility_result = check_eligibility(
-                json.dumps(web_data, indent=4),
-                json.dumps(resume_data, indent=4),
-                json.dumps(candidate_profile, indent=4),
-                logger,
-                model=OLLAMA_MODEL,
-            )
-            logger.info("Eligibility check done.")
-
-            # NEW — persist the AI verdict (never raises; skipped silently
-            # when Neon is unavailable).
-            db_service.record_evaluation(
-                user_id, session_id, url, OLLAMA_MODEL, eligibility_result,
-            )
-
-            _check_cancelled()
-            summary["eligible"] = bool(
-                eligibility_result and eligibility_result.get("eligible")
-            )
-
-            if not summary["eligible"]:
-                # Not eligible — the checker already logged the reason.
-                summary["stopped"] = "not_eligible"
+                web_data = jd_parse(page, raw_web_data)
+                logger.info("Web data parsed.")
                 if session_id:
                     store.update_session(
-                        session_id,
-                        status=COMPLETED,
-                        message="Not eligible — application stopped.",
-                        result=summary,
+                        session_id, message="Job page scraped and parsed."
                     )
-                context.close()
-                return summary
 
-            logger.info("Applying application form…")
-            if session_id:
-                store.update_session(
-                    session_id, message="Clicking the Apply button…"
+                _check_cancelled()
+
+                # 3. Candidate data — storage layer (Neon per-user rows with
+                #    the legacy data/ files as fallback).
+                resume_data = storage.load_resume(user_id=user_id)
+                logger.info("Resume fetched successfully.")
+
+                candidate_profile = storage.load_candidate_profile(
+                    user_id=user_id)
+                logger.info("Candidate profile fetched successfully.")
+
+                # 4. Eligibility check via the local AI model.
+                if session_id:
+                    store.update_session(
+                        session_id, message="Checking eligibility (local AI)…"
+                    )
+                logger.info("Checking eligibility…")
+                eligibility_result = check_eligibility(
+                    json.dumps(web_data, indent=4),
+                    json.dumps(resume_data, indent=4),
+                    json.dumps(candidate_profile, indent=4),
+                    logger,
+                    model=OLLAMA_MODEL,
+                )
+                logger.info("Eligibility check done.")
+
+                # NEW — persist the AI verdict (never raises; skipped silently
+                # when Neon is unavailable).
+                db_service.record_evaluation(
+                    user_id, session_id, url, OLLAMA_MODEL, eligibility_result,
                 )
 
-            # 5. Application — click Apply, then walk the form pages.
-            click_apply_button(page, web_data["apply_actions"])
-            logger.info("Apply button clicked.")
+                _check_cancelled()
+                summary["eligible"] = bool(
+                    eligibility_result and eligibility_result.get("eligible")
+                )
 
-            # The resume PDF (user's stored BYTEA version when user_id is
-            # given, legacy file otherwise) is only needed when a form has
-            # an upload widget; a missing PDF must not kill runs that
-            # never upload it.
-            try:
-                resume_path = str(storage.resume_pdf_path(user_id=user_id))
-            except storage.StorageError as exc:
-                logger.warning("%s — resume upload will be skipped.", exc)
-                resume_path = None
-            run_application_flow(
-                page,
-                resume_data,
-                candidate_profile,
-                logger,
-                resume_path=resume_path,
-                max_pages=MAX_APPLICATION_PAGES,
-                interact_cb=_make_interact_cb(session_id) if session_id else None,
-                model=OLLAMA_MODEL,
-            )
-            summary["final_review"] = True
-            logger.info("Application flow finished at the Submit step.")
+                if not summary["eligible"]:
+                    # Not eligible — the checker already logged the reason.
+                    summary["stopped"] = "not_eligible"
+                    if session_id:
+                        store.update_session(
+                            session_id,
+                            status=COMPLETED,
+                            message="Not eligible — application stopped.",
+                            result=summary,
+                        )
+                    return summary
 
-            # 6. Resources cleanup.
-            context.close()
+                logger.info("Applying application form…")
+                if session_id:
+                    store.update_session(
+                        session_id, message="Clicking the Apply button…"
+                    )
+
+                # 5. Application — click Apply, then walk the form pages.
+                #    A failed click must NOT be walked silently: the flow
+                #    would scrape the job listing (no form) and the first
+                #    application page never filled.
+                clicked = click_apply_button(page, web_data["apply_actions"])
+                if clicked:
+                    logger.info("Apply button clicked.")
+                else:
+                    logger.warning(
+                        "Apply button not found/clickable — handing over to "
+                        "the user."
+                    )
+                    if interact_cb is not None:
+                        interact_cb(
+                            "The Apply button could not be clicked "
+                            "automatically. Click it yourself in the browser "
+                            "window, then press Resume."
+                        )
+
+                # The form may open in a new tab — follow it.
+                page = _switch_to_application_page(context, page, logger)
+
+                # The resume PDF (user's stored BYTEA version when user_id is
+                # given, legacy file otherwise) is only needed when a form has
+                # an upload widget; a missing PDF must not kill runs that
+                # never upload it.
+                try:
+                    resume_path = str(storage.resume_pdf_path(user_id=user_id))
+                except storage.StorageError as exc:
+                    logger.warning("%s — resume upload will be skipped.", exc)
+                    resume_path = None
+                run_application_flow(
+                    page,
+                    resume_data,
+                    candidate_profile,
+                    logger,
+                    resume_path=resume_path,
+                    max_pages=MAX_APPLICATION_PAGES,
+                    interact_cb=interact_cb,
+                    model=OLLAMA_MODEL,
+                    context=context,
+                )
+                summary["final_review"] = True
+                logger.info("Application flow finished at the Submit step.")
+
+            finally:
+                # 6. Resources cleanup — EVERY exit path (success, cancel,
+                #    timeout, error) closes the context AND the browser.
+                #    Before, only the success path closed the context and
+                #    the Chrome window stayed open after the submit.
+                _close_quietly(context, "browser context")
+                _close_quietly(browser, "browser")
 
         if session_id:
             store.update_session(

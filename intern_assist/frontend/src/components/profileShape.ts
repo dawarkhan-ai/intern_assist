@@ -241,6 +241,83 @@ export function normalizeProfile(raw: Record<string, unknown> | null): Candidate
   return base
 }
 
+/** True when the row carries real technologies / a tech-stack key. */
+function looksLikeProject(row: Record<string, unknown>): boolean {
+  if ('technologies' in row || 'tech_stack' in row || 'tools' in row) return true
+  for (const [key, val] of Object.entries(row)) {
+    if (/tech|stack|tool|language|framework/.test(key) && val) return true
+  }
+  return false
+}
+
+/** True when the row has BOTH a real employer and a role. */
+function looksLikeExperience(row: Record<string, unknown>): boolean {
+  const company = asText(row.company ?? row.employer ?? row.organization)
+  const role = asText(row.role ?? row.title ?? row.position ?? row.job_title)
+  return Boolean(company && role)
+}
+
+/**
+ * Rebalance sections after a (possibly imperfect) parse: the small
+ * local model regularly drops PROJECTS into EXPERIENCE — those rows
+ * then filled the wrong form sections end-to-end. Move rows that
+ * clearly belong to the other section; ambiguous rows stay put.
+ */
+export function rebalanceSections(
+  education: EducationItem[],
+  experience: ExperienceItem[],
+  projects: ProjectItem[],
+): { education: EducationItem[]; experience: ExperienceItem[]; projects: ProjectItem[] } {
+  const exp: ExperienceItem[] = []
+  const prj: ProjectItem[] = []
+  const edu: EducationItem[] = []
+
+  for (const row of experience) {
+    const raw = row as Record<string, unknown>
+    if (!looksLikeExperience(raw) && looksLikeProject(raw)) {
+      prj.push({
+        name: asText(raw.name ?? raw.role ?? raw.title ?? raw.project_name),
+        description: asText(raw.description ?? raw.summary),
+        technologies: normalizeTechnologies(raw.technologies),
+      })
+    } else {
+      exp.push(row)
+    }
+  }
+
+  for (const row of projects) {
+    const raw = row as Record<string, unknown>
+    if (looksLikeExperience(raw) && !looksLikeProject(raw)) {
+      exp.push({
+        role: asText(raw.role ?? raw.title ?? raw.position ?? raw.name),
+        company: asText(raw.company ?? raw.employer ?? raw.organization),
+        duration: asText(raw.duration ?? raw.period),
+        description: asText(raw.description),
+      })
+    } else {
+      prj.push(row)
+    }
+  }
+
+  for (const row of education) {
+    const raw = row as Record<string, unknown>
+    const institution = asText(raw.institution ?? raw.school ?? raw.university ?? raw.college)
+    const degree = asText(raw.degree ?? raw.qualification)
+    if (looksLikeExperience(raw) && !(institution && (degree || asText(raw.year)))) {
+      exp.push({
+        role: asText(raw.role ?? raw.title ?? raw.position ?? raw.degree),
+        company: asText(raw.company ?? raw.employer ?? raw.institution),
+        duration: asText(raw.year ?? raw.duration),
+        description: asText(raw.description),
+      })
+    } else {
+      edu.push(row)
+    }
+  }
+
+  return { education: edu, experience: exp, projects: prj }
+}
+
 /**
  * Merge a parsed resume (resume.json shape) into the profile — the
  * auto-fill used by MyDataPanel.
@@ -266,9 +343,19 @@ export function profileFromResume(
 
   if (asText(parsed.summary)) base.summary = parsed.summary
   if (parsed.skills.length) base.skills = parsed.skills
-  if (parsed.education.length) base.education = parsed.education
-  if (parsed.experience.length) base.experience = parsed.experience
-  if (parsed.projects.length) base.projects = parsed.projects
+  if (parsed.education.length || parsed.experience.length || parsed.projects.length) {
+    // Re-balance BEFORE merging: the small local model often drops
+    // projects into experience; without this the wrong rows filled
+    // the experience section of the profile form.
+    const balanced = rebalanceSections(
+      parsed.education,
+      parsed.experience,
+      parsed.projects,
+    )
+    if (balanced.education.length) base.education = balanced.education
+    if (balanced.experience.length) base.experience = balanced.experience
+    if (balanced.projects.length) base.projects = balanced.projects
+  }
   if (parsed.certifications.length) base.certifications = parsed.certifications
 
   // answers are reusable user data — never reset by an auto-fill

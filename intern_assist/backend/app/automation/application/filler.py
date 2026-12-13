@@ -81,12 +81,19 @@ def fill(page, mapped_output, resume_path=None, config=None):
     def set_choice(locator):
         """Robust radio/checkbox selection.
 
+        - strict-mode guard: a group selector (input[name=X]) matches
+          EVERY option of the group — .check()/.click() then fails with
+          "strict mode violation" and the field is reported failed even
+          though the data was correct. Pin the first match.
         - native input: .check(); visually hidden inputs (opacity-0 inside
           a custom wrapper — the scraper keeps those via the wrapper) fall
           back to a DOM-level click, because .check() requires visibility.
         - custom div[role=radio]/div[role=checkbox]: .check() throws
           ("not an input"), .click() is the correct toggle.
         """
+
+        if locator.count() > 1:
+            locator = locator.first
 
         tag = locator.evaluate(
             "el => el.tagName.toLowerCase()"
@@ -110,6 +117,9 @@ def fill(page, mapped_output, resume_path=None, config=None):
     def clear_choice(locator):
         """Counterpart of set_choice for UNchecking an option."""
 
+        if locator.count() > 1:
+            locator = locator.first
+
         tag = locator.evaluate(
             "el => el.tagName.toLowerCase()"
         )
@@ -131,6 +141,9 @@ def fill(page, mapped_output, resume_path=None, config=None):
 
     def is_selected(locator):
         """Verification that works for inputs AND aria-based widgets."""
+
+        if locator.count() > 1:
+            locator = locator.first
 
         try:
 
@@ -288,6 +301,16 @@ def fill(page, mapped_output, resume_path=None, config=None):
             file_input = page.locator(cfg["resume_file_input"])
 
             if file_input.count() == 0:
+                # PORTAL_CONFIG's selector is Internshala-specific. On
+                # generic ATS forms the scraped resume_upload block gives
+                # the exact file-input selector of THAT page — use it
+                # instead of reporting "widget not present" while the
+                # form actually waits for the resume.
+                file_input = page.locator(
+                    cfg["generic_resume_file_input"]
+                )
+
+            if file_input.count() == 0:
 
                 result.update({
                     "status": "not_present",
@@ -296,11 +319,15 @@ def fill(page, mapped_output, resume_path=None, config=None):
 
                 return result
 
-            if file_input.count() != 1:
-
-                raise RuntimeError(
-                    f"Expected one resume input; found {file_input.count()}"
+            if file_input.count() > 1:
+                # A bare input[type=file] can match several upload
+                # widgets; the scraper's exact selector (when present)
+                # is the safest disambiguation.
+                generic = page.locator(
+                    cfg["generic_resume_file_input"]
                 )
+                if generic.count() == 1:
+                    file_input = generic
 
             path = Path(file_path).expanduser()
 
@@ -911,8 +938,12 @@ def fill(page, mapped_output, resume_path=None, config=None):
 
             elif field_type in (
                 "input", "text", "email", "tel", "number",
-                "url", "date", "textarea",
+                "url", "date", "textarea", "",
             ):
+                # "" — some scraped fields (plain div inputs without a
+                # type attr) carry an empty type; they are plain text
+                # inputs. "Unsupported field type: unknown" used to
+                # abort the fill of an otherwise well-mapped field.
 
                 if not selector:
 
