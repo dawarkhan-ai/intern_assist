@@ -141,6 +141,20 @@ export interface ApplicationHistoryItem {
   updated_at: string
 }
 
+/** NEW — response of GET /applications/{id}/browser (VNC availability). */
+export interface BrowserStatusResponse {
+  session_id: string
+  status: RunStatus
+  available: boolean
+  /** "vnc" when a live stream exists, else "fallback". */
+  mode: 'vnc' | 'fallback'
+  display: string | null
+  width: number | null
+  height: number | null
+  enabled: boolean
+  reason: string | null
+}
+
 // ----- Status groups -----
 
 /** Runs that will never change again. Polling stops here. */

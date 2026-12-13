@@ -4,6 +4,7 @@ import { useAuth } from './useAuth'
 import { useRun } from './hooks/useRun'
 import { isTerminal } from './types'
 import AuthPanel from './components/AuthPanel'
+import BrowserView from './components/BrowserView'
 import HistoryPanel from './components/HistoryPanel'
 import LogsPanel from './components/LogsPanel'
 import MyDataPanel from './components/MyDataPanel'
@@ -201,6 +202,9 @@ export default function App() {
                   onCancel={() => cancel.mutate()}
                   onDismiss={dismiss}
                 />
+                {/* NEW — live VNC view of this run's automated browser;
+                    the user watches the automation and can take over. */}
+                <BrowserView run={run} />
                 {/* Polling continues (and "live" holds) until the status is terminal. */}
                 <LogsPanel events={run.events} isLive={!isTerminal(run.status)} />
               </>

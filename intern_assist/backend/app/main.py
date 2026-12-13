@@ -68,6 +68,7 @@ from app.db.engine import init_db
 from app.db.models import User
 from app.routers import auth as auth_router
 from app.routers import user_data
+from app.routers import browser_router  # NEW — remote browser control (VNC/noVNC)
 from app.services.runner import run_job_application
 from app.automation.application.exceptions import ApplicationCancelled
 from app.services.session_store import (
@@ -119,6 +120,9 @@ app.add_middleware(
 
 app.include_router(auth_router.router)
 app.include_router(user_data.router)
+# NEW — Remote Browser Control: live VNC view + WebSocket bridge +
+# noVNC static hosting (see app/routers/browser_router.py).
+app.include_router(browser_router.router)
 
 
 # ---------------------------------------------------------------

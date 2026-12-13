@@ -39,6 +39,7 @@ CHANGED (browser lifecycle — the three long-standing browser bugs):
 """
 
 import json
+import os
 
 from playwright.sync_api import sync_playwright
 
@@ -49,6 +50,7 @@ from app.core.config import (
     MANUAL_PAUSE_TIMEOUT_SECONDS,
     MAX_APPLICATION_PAGES,
     OLLAMA_MODEL,
+    REMOTE_BROWSER_CONTROL,
 )
 from app.core.logging_utils import get_logger
 from app.services.session_store import (
@@ -64,6 +66,7 @@ from app.services.session_store import (
 from app.automation.job_details import jd_scrap, jd_parse, check_eligibility
 from app.automation.application import click_apply_button, run_application_flow
 from app.automation.application.exceptions import ApplicationCancelled
+from app.services.vnc_manager import vnc_manager
 
 
 logger = get_logger()
@@ -208,9 +211,32 @@ def run_job_application(url: str, session_id: str | None = None,
         with sync_playwright() as p:
             browser = None
             context = None
+            # NEW — Remote Browser Control: bring up the per-session
+            # virtual display + VNC server BEFORE the browser launches,
+            # so Chrome renders inside that display from the first frame.
+            # Returns None when the feature is unavailable/disabled —
+            # then the run keeps the legacy local-window behaviour.
+            vnc_handle = None
+            if session_id and REMOTE_BROWSER_CONTROL:
+                vnc_handle = vnc_manager.start_session_vnc(session_id)
+                if vnc_handle is not None:
+                    store.update_session(
+                        session_id,
+                        message=(f"Remote browser view ready — display "
+                                 f":{vnc_handle.display} "
+                                 f"({vnc_handle.width}x{vnc_handle.height})."),
+                    )
+            # Chrome must "see" the virtual display: the env is copied
+            # (NOT inherited os.environ mutation) per launch.
+            launch_env = None
+            if vnc_handle is not None:
+                launch_env = {**os.environ,
+                              "DISPLAY": f":{vnc_handle.display}"}
             try:
                 # 1. Setup — visible Chrome window: the user has to complete
                 #    manual fields and click the final Submit themselves.
+                #    With remote control enabled the "window" is the session's
+                #    virtual display, mirrored to the user's browser via VNC.
                 #    `channel="chrome"` needs a real Google Chrome install; if
                 #    it is missing, fall back to Playwright's bundled Chromium
                 #    so the tool still runs out of the box.
@@ -219,12 +245,14 @@ def run_job_application(url: str, session_id: str | None = None,
                         channel="chrome",
                         headless=HEADLESS_BROWSER,
                         args=_BROWSER_LAUNCH_ARGS,
+                        env=launch_env,
                     )
                     logger.info("Browser: Google Chrome.")
                 except Exception:
                     browser = p.chromium.launch(
                         headless=HEADLESS_BROWSER,
                         args=_BROWSER_LAUNCH_ARGS,
+                        env=launch_env,
                     )
                     logger.info(
                         "Google Chrome not found — using bundled Chromium."
@@ -364,6 +392,11 @@ def run_job_application(url: str, session_id: str | None = None,
                 #    the Chrome window stayed open after the submit.
                 _close_quietly(context, "browser context")
                 _close_quietly(browser, "browser")
+                # NEW — the session's VNC pair goes down with the browser;
+                # a still-open noVNC view in the frontend simply sees the
+                # stream end (and the run is terminal in the store).
+                if vnc_handle is not None:
+                    vnc_manager.stop_session_vnc(session_id)
 
         if session_id:
             store.update_session(

@@ -5,7 +5,6 @@ fastapi>=0.110.0
 uvicorn>=0.29.0
 python-dotenv>=1.0.0
 pydantic>=2.6.0
-
 # --- NEW: Neon Cloud PostgreSQL (SQLAlchemy 2.0 + Psycopg 3 + Alembic) ---
 SQLAlchemy>=2.0.0
 psycopg[binary]>=3.1.0
@@ -17,3 +16,8 @@ bcrypt>=4.1.0
 email-validator>=2.0.0
 python-multipart>=0.0.9
 PyMuPDF==1.24.0
+
+# --- NEW: Remote Browser Control ---
+# WebSocket bridge (VNC ⇄ browser) runs on the websockets library via
+# uvicorn's ASGI layer; no new Python dependency is strictly required.
+# System packages (not pip): xvfb x11vnc novnc

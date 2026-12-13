@@ -87,6 +87,65 @@ body {
   }
 }
 
+/* ---------- NEW: remote browser control (live VNC view) ---------- */
+
+.app-main > .browser-card {
+  grid-column: 1;
+}
+
+.browser-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.browser-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.browser-head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.browser-head-actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.browser-hint {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 0.9rem;
+}
+
+.browser-frame {
+  position: relative;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--bg-inset);
+}
+
+.browser-iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
+.browser-unavailable {
+  border-style: dashed;
+}
+
 /* ---------- header ---------- */
 
 .app-header {

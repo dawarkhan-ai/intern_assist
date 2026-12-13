@@ -12,6 +12,7 @@ import type {
   ApplicationHistoryItem,
   AIEvaluation,
   BatchStartResponse,
+  BrowserStatusResponse,
   CandidateProfileResponse,
   ExtractedResumeResponse,
   HealthResponse,
@@ -40,6 +41,11 @@ let authToken: string | null = null
 
 export function setAuthToken(token: string | null) {
   authToken = token
+}
+
+/** NEW — read the current bearer token (the VNC WebSocket URL needs it). */
+export function getAuthToken(): string | null {
+  return authToken
 }
 
 type ExtraOptions = RequestInit & { raw?: boolean }
@@ -205,6 +211,35 @@ export const api = {
   getEvaluations: () => request<AIEvaluation[]>('/me/evaluations'),
 
   getHistory: () => request<ApplicationHistoryItem[]>('/me/applications'),
+
+  // ---------------------------------------------------------------
+  // NEW — Remote Browser Control (VNC + noVNC)
+  // ---------------------------------------------------------------
+  /** GET /applications/{id}/browser — is a live VNC stream available? */
+  getBrowserStatus: (id: string) =>
+    request<BrowserStatusResponse>(`/applications/${id}/browser`),
+
+  /** POST /applications/{id}/browser/attach — (re)attach a stream. */
+  attachBrowser: (id: string) =>
+    request<BrowserStatusResponse>(`/applications/${id}/browser/attach`, {
+      method: 'POST',
+    }),
+}
+
+/** NEW — WebSocket URL for a session's live VNC bridge. The JWT rides as
+ *  a query param (browsers cannot set Authorization headers on
+ *  WebSockets); the backend verifies it against the same secret. */
+export function browserStreamUrl(id: string): string {
+  const token = getAuthToken()
+  const qs = token ? `?token=${encodeURIComponent(token)}` : ''
+  const base = API_URL.replace(/^http/i, 'ws')
+  return `${base}/applications/${id}/browser/ws${qs}`
+}
+
+/** NEW — absolute URL of the backend's noVNC viewer (served by the
+ *  backend itself at /novnc/). Kept raw (no auth needed — static files). */
+export function novncViewerUrl(): string {
+  return `${API_URL}/novnc/vnc.html`
 }
 
 export { API_URL }

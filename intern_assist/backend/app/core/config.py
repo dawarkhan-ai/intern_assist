@@ -203,3 +203,24 @@ SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE = _get_bool(
 HEADLESS_BROWSER = _get_bool("HEADLESS_BROWSER", False)
 MAX_APPLICATION_PAGES = _get_int("MAX_APPLICATION_PAGES", 15)
 MANUAL_PAUSE_TIMEOUT_SECONDS = _get_int("MANUAL_PAUSE_TIMEOUT_SECONDS", 900)
+
+# ---------------------------------------------------------------
+# NEW — Remote Browser Control (VNC + noVNC)
+# ---------------------------------------------------------------
+# true (default) = each run gets its own virtual X display + VNC server,
+# and the frontend can watch/control the automated browser live via
+# noVNC. Falls back to the old local-Chrome-window behaviour when the
+# host lacks Xvfb/x11vnc, so nothing breaks.
+REMOTE_BROWSER_CONTROL = _get_bool("REMOTE_BROWSER_CONTROL", True)
+# Virtual screen size for each session's Xvfb display.
+VNC_SCREEN_WIDTH = _get_int("VNC_SCREEN_WIDTH", 1280)
+VNC_SCREEN_HEIGHT = _get_int("VNC_SCREEN_HEIGHT", 800)
+# X display numbers reserved for session VNC pairs (:20 … :70).
+VNC_DISPLAY_MIN = _get_int("VNC_DISPLAY_MIN", 20)
+VNC_DISPLAY_MAX = _get_int("VNC_DISPLAY_MAX", 70)
+# Read buffer for the WebSocket ⇄ VNC byte pump (64 KiB chunks).
+VNC_WS_BRIDGE_BUFFER = _get_int("VNC_WS_BRIDGE_BUFFER", 65536)
+# Where the noVNC static files (vnc.html + app/) live. The Debian/Ubuntu
+# package installs them at /usr/share/novnc; a manual install can point
+# anywhere. Missing folder → the embedded view shows a hint instead.
+NOVNC_STATIC_DIR = os.getenv("NOVNC_STATIC_DIR", "/usr/share/novnc")
