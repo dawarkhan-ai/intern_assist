@@ -83,6 +83,93 @@ def rule_map(fields, resume, candidate_profile):
                 ):
                     target["last_name"] = syn_last
 
+    # ==========================================
+    # SYNTHESIZE ADDRESS PARTS FROM LOCATION
+    # ==========================================
+
+    # Most profiles store only a free-text location ("Mumbai,
+    # Maharashtra 400001"), but application forms ask for City / State /
+    # Pin code / Address line 1 separately. Split the location into
+    # parts and expose each as its own source key (explicit profile
+    # values always win — the synthesized parts only fill gaps).
+
+    location_value = (
+        app_ut.get_source_value(
+            candidate_data, app_ut.FIELD_ALIASES["location"]
+        )
+        or app_ut.get_source_value(
+            resume_data_flat, app_ut.FIELD_ALIASES["location"]
+        )
+    )
+
+    if location_value:
+
+        location_parts = app_ut.split_location_parts(str(location_value))
+
+        for part_key in ("city", "state", "postal_code", "country"):
+
+            part_value = location_parts.get(part_key)
+
+            if not part_value:
+                continue
+
+            for target in (candidate_data, resume_data_flat):
+
+                if app_ut.get_source_value(
+                    target, app_ut.FIELD_ALIASES[part_key]
+                ) is None:
+                    target[part_key] = part_value
+
+    # "Address" (full street address) fields: prefer an explicit
+    # address_line1, else the whole location string.
+    for target in (candidate_data, resume_data_flat):
+
+        if app_ut.get_source_value(
+            target, app_ut.FIELD_ALIASES["address"]
+        ) is None:
+
+            line1 = app_ut.get_source_value(
+                target, app_ut.FIELD_ALIASES["address_line1"]
+            )
+
+            if line1:
+                target["address"] = line1
+            elif location_value:
+                target["address"] = location_value
+
+    # Country selects on ADDRESS blocks may legitimately fall back to
+    # the candidate's nationality when nothing better exists.
+    for target in (candidate_data, resume_data_flat):
+
+        if app_ut.get_source_value(
+            target, app_ut.FIELD_ALIASES["country"]
+        ) is None:
+
+            nationality = app_ut.get_source_value(
+                target, app_ut.FIELD_ALIASES["nationality"]
+            )
+
+            if nationality:
+                target["country"] = nationality
+
+    # State selects fall back to the city→state table for the big
+    # Indian metros (the common "City, State" profile shape with a
+    # one-token city still leaves State unmatched otherwise).
+    for target in (candidate_data, resume_data_flat):
+
+        if app_ut.get_source_value(
+            target, app_ut.FIELD_ALIASES["state"]
+        ) is None:
+
+            city = app_ut.get_source_value(
+                target, app_ut.FIELD_ALIASES["city"]
+            )
+
+            state_for_city = app_ut.state_for_city(city)
+
+            if state_for_city:
+                target["state"] = state_for_city
+
     mapped_fields = []
     unmatched_fields = []
     manual_required_fields = []
@@ -122,10 +209,35 @@ def rule_map(fields, resume, candidate_profile):
         # contenteditable "Cover Letter" with id="cl" stayed unmatched).
         # Collect ALL candidate keys and try them in priority order.
         candidate_keys = []
+
+        # 0. The autocomplete attribute is the browser's own semantic
+        #    for the field ("address-line1", "tel", "postal-code") —
+        #    the most reliable signal on ATS forms, so it leads.
+        ac_key = app_ut.autocomplete_key(field.get("autocomplete"))
+        if ac_key:
+            candidate_keys.append(ac_key)
+
         for source in (field_name, field_id, label):
             key = app_ut.canonical(source) if source else None
             if key and key not in candidate_keys:
                 candidate_keys.append(key)
+
+        # Input-type hints (tel/email/url inputs with vague labels like
+        # "Contact") — lowest priority, only used when nothing else
+        # produced a value.
+        _input_type = (
+            field.get("input_type")
+            or (field_type if field_type in (
+                "tel", "email", "url", "number"
+            ) else None)
+        )
+        _input_type_key = {
+            "tel": "phone",
+            "email": "email",
+            "url": "portfolio",
+        }.get(_input_type or "")
+        if _input_type_key and _input_type_key not in candidate_keys:
+            candidate_keys.append(_input_type_key)
 
         # F1: never KeyError on unknown canonical keys — fall back to the
         # canonical key itself as a direct source lookup
@@ -251,16 +363,17 @@ def rule_map(fields, resume, candidate_profile):
 
             # Only treat this as a dedicated CC selector — NOT a phone
             # input whose label merely mentions "country code" (e.g.
-            # Lever's "Phone (include country code)")
-            _label_norm = app_ut._norm(label)
-            _name_or_id = (field_name or field_id).lower()
-            _is_cc_selector = (
-                "country code" in _label_norm
-                and (
-                    field_type in app_ut._SELECT_TYPES
-                    or app_ut.canonical(field_name or field_id) in ("phone_country_code", "country_code")
-                    or "country" in _name_or_id
-                )
+            # Lever's "Phone (include country code)"). Shared helper so
+            # scraper hints (autocomplete=tel-country-code), name/id
+            # (countryCode) and literal labels all agree.
+            _is_cc_selector = app_ut.is_country_code_label(
+                label,
+                name=field_name or field_id,
+                autocomplete=field.get("autocomplete"),
+            ) and (
+                field_type in app_ut._SELECT_TYPES
+                or field_type in ("input", "text", "tel", "")
+                or "country" in app_ut._norm(field_name or field_id)
             )
 
             if _is_cc_selector:
@@ -527,6 +640,15 @@ def rule_map(fields, resume, candidate_profile):
 
                 "name": field.get("name"),
                 "id": field.get("id"),
+
+                # Stable attributes carried through for filler's
+                # resolve_locator fallbacks (SPA re-renders make the
+                # scraped CSS selector stale; id/name/autocomplete/
+                # placeholder survive) and its input-type aware fills.
+                "autocomplete": field.get("autocomplete"),
+                "placeholder": field.get("placeholder"),
+                "tag": field.get("tag"),
+                "input_type": field.get("input_type"),
 
                 "required": required,
                 "control_visible": field.get(

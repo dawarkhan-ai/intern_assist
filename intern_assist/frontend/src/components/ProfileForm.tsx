@@ -90,7 +90,43 @@ export default function ProfileForm({ value, onChange }: ProfileFormProps) {
             <span>Location</span>
             <input value={p.personal_information.location ?? ''}
                    onChange={setPersonal('location')}
-                   placeholder="City, country" />
+                   placeholder="City, State, Country" />
+          </label>
+          <label className="field form-grid-full">
+            <span>Address line 1</span>
+            <input value={p.personal_information.address_line1 ?? ''}
+                   onChange={setPersonal('address_line1')}
+                   placeholder="House / street / area" autoComplete="address-line1" />
+          </label>
+          <label className="field form-grid-full">
+            <span>Address line 2</span>
+            <input value={p.personal_information.address_line2 ?? ''}
+                   onChange={setPersonal('address_line2')}
+                   placeholder="Landmark, locality (optional)" autoComplete="address-line2" />
+          </label>
+          <label className="field">
+            <span>City</span>
+            <input value={p.personal_information.city ?? ''}
+                   onChange={setPersonal('city')}
+                   placeholder="Mumbai" autoComplete="address-level2" />
+          </label>
+          <label className="field">
+            <span>State</span>
+            <input value={p.personal_information.state ?? ''}
+                   onChange={setPersonal('state')}
+                   placeholder="Maharashtra" autoComplete="address-level1" />
+          </label>
+          <label className="field">
+            <span>Postal / PIN code</span>
+            <input value={p.personal_information.postal_code ?? ''}
+                   onChange={setPersonal('postal_code')}
+                   placeholder="400001" autoComplete="postal-code" />
+          </label>
+          <label className="field">
+            <span>Country</span>
+            <input value={p.personal_information.country ?? ''}
+                   onChange={setPersonal('country')}
+                   placeholder="India" autoComplete="country" />
           </label>
           <label className="field">
             <span>LinkedIn</span>

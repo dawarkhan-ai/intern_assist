@@ -15,6 +15,11 @@ __all__ = [
     "get_source_value",
     "split_full_name",
     "split_phone_parts",
+    "split_location_parts",
+    "is_phone_label",
+    "is_country_code_label",
+    "autocomplete_key",
+    "state_for_city",
     "find_embedded_alias_keys",
     "order_alias_lists",
     "click_apply_button",
@@ -289,6 +294,42 @@ FIELD_ALIASES = {
     "preferred_name": ["preferred_name", "nickname"],
     "dob": ["dob", "date_of_birth", "birthday"],
     "nationality": ["nationality", "citizenship"],
+    # Address block. These were MISSING entirely before — "Address line
+    # 1/2", "State", "Pin code" and "City" fields could never match, and
+    # canonical() mapped city/address onto "location" so a City input
+    # received the whole "Mumbai, Maharashtra 400001" string. Alias
+    # lists carry BOTH underscore and flat spellings so the embedded
+    # phrase matcher ("address line 1" tokens) can find them too.
+    "address": [
+        "address", "full_address", "residential_address",
+        "permanent_address", "home_address", "street_address",
+    ],
+    "address_line1": [
+        "address_line1", "address_line_1", "address1", "address_line_one",
+        "first_line_of_address", "street",
+    ],
+    "address_line2": [
+        "address_line2", "address_line_2", "address2", "address_line_two",
+        "second_line_of_address",
+    ],
+    "city": ["city", "town", "city_name"],
+    "state": ["state", "province", "state_province", "region", "county"],
+    "postal_code": [
+        "postal_code", "pin_code", "pin", "pincode", "zip_code", "zip",
+    ],
+    "country": ["country", "country_name"],
+}
+
+# Keys whose alias lists are allowed to match as single EMBEDDED tokens
+# in long labels. "city"/"state"/"country" were added: labels like
+# "Which city do you live in?" or "Select your state" now resolve. They
+# sit at the END of FIELD_ALIASES, so any earlier key (institution,
+# education, …) still wins on ambiguous labels like "City University".
+_SAFE_SINGLE_TOKEN_ALIASES = {
+    "location", "portfolio", "github", "linkedin", "email",
+    "phone", "dob", "nationality", "education", "gender",
+    "institution", "university", "college", "degree",
+    "city", "state", "country", "town", "province", "pin", "zip",
 }
 
 
@@ -338,11 +379,35 @@ def canonical(value):
         "country": "nationality",
         "nationality": "nationality",
         "citizenship": "nationality",
-        "city": "location",
-        "current_city": "location",
+        "city": "city",
+        "current_city": "city",
+        "town": "city",
+        "city_name": "city",
         "location": "location",
         "current_location": "location",
-        "address": "location",
+        "address": "address",
+        "full_address": "address",
+        "residential_address": "address",
+        "permanent_address": "address",
+        "home_address": "address",
+        "street_address": "address",
+        "street": "address_line1",
+        "address_line_1": "address_line1",
+        "address_line1": "address_line1",
+        "address1": "address_line1",
+        "address_line_2": "address_line2",
+        "address_line2": "address_line2",
+        "address2": "address_line2",
+        "first_line_of_address": "address_line1",
+        "second_line_of_address": "address_line2",
+        "state": "state",
+        "province": "state",
+        "state_province": "state",
+        "region": "state",
+        "county": "state",
+        "country": "country",
+        "country_name": "country",
+        "your_country": "country",
         "linkedin_profile": "linkedin",
         "linkedin_url": "linkedin",
         "linkedin": "linkedin",
@@ -383,8 +448,11 @@ def canonical(value):
         "birthday": "dob",
         "postal_code": "postal_code",
         "pincode": "postal_code",
+        "pin_code": "postal_code",
+        "pin": "postal_code",
         "zip_code": "postal_code",
         "zipcode": "postal_code",
+        "zip": "postal_code",
     }
     return synonyms.get(s, s)
 
@@ -401,16 +469,8 @@ PROFILE_BACKED_KEYS = {
 }
 
 
-# Exact canonical keys miss prefixed labels like "Please indicate
-# your nationality". Whole-word token-subsequence matching recovers the
-# alias key conservatively: multi-token keys are always allowed,
-# single-token keys only from a safe set (generic words like "name" or
-# "title" would over-match otherwise).
-_SAFE_SINGLE_TOKEN_ALIASES = {
-    "location", "portfolio", "github", "linkedin", "email",
-    "phone", "dob", "nationality", "education", "gender",
-    "institution", "university", "college", "degree",
-}
+# Safe single-token set lives directly after FIELD_ALIASES above so the
+# embedded matcher and the alias table stay in one place.
 
 
 def find_embedded_alias_keys(label, name=None, field_id=None):
@@ -454,15 +514,25 @@ def find_embedded_alias_keys(label, name=None, field_id=None):
     return out
 
 
-# Alias-list priority: a specific group ("first_name") must be tried
-# BEFORE the generic "name" group, otherwise a form input named
-# name="name" makes a "First Name" label resolve to the FULL name.
+# Alias-list priority: a specific group ("first_name", "city") must be
+# tried BEFORE the generic groups, otherwise a form input named
+# name="name" makes a "First Name" label resolve to the FULL name, and
+# a "Which city…" label resolves to the whole location string.
+# rank 2 = specific field, 1 = generic bucket (location/address),
+# 0 = the bare "name" group (always last).
+_GENERIC_ALIAS_GROUPS = {"location", "address"}
+
+
 def order_alias_lists(alias_lists):
-    """Sort alias lists so specific groups come first and the generic
-    'name' group last (stable for everything else)."""
+    """Sort alias lists: specific groups first, generic buckets next,
+    the 'name' group last (stable for everything else)."""
     def _rank(aliases):
         # the name group is the one that contains the bare "name" alias
-        return 1 if aliases and "name" in aliases else 0
+        if aliases and "name" in aliases:
+            return 0
+        if aliases and aliases[0] in _GENERIC_ALIAS_GROUPS:
+            return 1
+        return 2
     return sorted(alias_lists, key=_rank)
 
 
@@ -476,6 +546,269 @@ def split_full_name(full_name):
     if not parts or len(parts) < 2:
         return None, None
     return parts[0], " ".join(parts[1:])
+
+
+# Country names seen in stored locations. The LAST location token that
+# matches one of these is a country, not a state ("Mumbai, India").
+_LOCATION_COUNTRY_TOKENS = {
+    "india", "usa", "us", "u.s.", "u.s.a", "united states",
+    "united states of america", "uk", "u.k", "u.k.", "united kingdom",
+    "britain", "england", "canada", "australia", "germany", "france",
+    "netherlands", "singapore", "uae", "u.a.e", "dubai", "japan",
+    "china", "brazil", "south africa", "new zealand", "pakistan",
+    "bangladesh", "nepal", "sri lanka", "bhutan", "myanmar", "indonesia",
+    "malaysia", "philippines", "vietnam", "thailand", "russia", "italy",
+    "spain", "portugal", "switzerland", "sweden", "norway", "denmark",
+    "poland", "ireland", "israel", "mexico", "argentina", "chile",
+    "kenya", "nigeria", "egypt", "saudi arabia", "qatar", "kuwait",
+    "oman", "bahrain", "turkey", "greece", "austria", "belgium",
+    "finland", "czech republic", "romania", "hungary", "hong kong",
+}
+
+# Recognized Indian states/UTs — lets "Mumbai, Maharashtra, India" yield
+# BOTH state and country instead of swallowing "India" as the state.
+_INDIAN_STATES = {
+    "andhra pradesh", "arunachal pradesh", "assam", "bihar", "chhattisgarh",
+    "goa", "gujarat", "haryana", "himachal pradesh", "jharkhand",
+    "karnataka", "kerala", "madhya pradesh", "maharashtra", "manipur",
+    "meghalaya", "mizoram", "nagaland", "odisha", "orissa", "punjab",
+    "rajasthan", "sikkim", "tamil nadu", "telangana", "tripura",
+    "uttar pradesh", "uttarakhand", "uttaranchal", "west bengal",
+    "andaman and nicobar islands", "chandigarh", "dadra and nagar haveli",
+    "dadra and nagar haveli and daman and diu", "delhi", "new delhi",
+    "jammu and kashmir", "ladakh", "lakshadweep", "puducherry", "pondicherry",
+}
+
+# US/CA/AU state abbreviations — "Austin, TX" yields state=Texas-style
+# abbreviation and does not swallow it into the city.
+_STATE_ABBREVIATIONS = {
+    "al", "ak", "az", "ar", "ca", "co", "ct", "de", "fl", "ga", "hi",
+    "id", "il", "in", "ia", "ks", "ky", "la", "me", "md", "ma", "mi",
+    "mn", "ms", "mo", "mt", "ne", "nv", "nh", "nj", "nm", "ny", "nc",
+    "nd", "oh", "ok", "or", "pa", "ri", "sc", "sd", "tn", "tx", "ut",
+    "vt", "va", "wa", "wv", "wi", "wy", "dc", "on", "qc", "bc", "ab",
+    "mb", "sk", "ns", "nb", "nl", "pe", "nt", "nu", "yt",
+}
+
+
+def split_location_parts(location):
+    """Best-effort split of a free-text location into address parts.
+
+    Handles the shapes candidates actually store:
+      "Mumbai, Maharashtra, India - 400001"  → city/state/country/pin
+      "Bandra West, Mumbai, Maharashtra"     → city=Mumbai, state=MH
+      "Mumbai, Maharashtra 400001"           → city/state/pin
+      "Austin, TX"                           → city + state abbreviation
+      "Mumbai"                               → city only
+    Returns a dict with city / state / postal_code / country (any may
+    be None). Values are original-cased strings.
+    """
+    if not location or not isinstance(location, str):
+        return {"city": None, "state": None, "postal_code": None,
+                "country": None}
+
+    text = location.strip()
+
+    # 1. Trailing postal code — " - 400001", " 400001", ", 110011"
+    postal = None
+    pin_match = re.search(r"(?:^|[\s,\-–—])(\d{4,10})\s*$", text)
+    if pin_match:
+        postal = pin_match.group(1)
+        text = text[:pin_match.start()].strip(" ,-\u2013\u2014")
+        text = re.sub(r"[\s,\-–—]+$", "", text).strip()
+
+    # 2. Country — the last comma-separated chunk when it names a country
+    chunks = [c.strip() for c in text.split(",") if c.strip()]
+    country = None
+    if len(chunks) >= 2:
+        last = chunks[-1].lower()
+        if last in _LOCATION_COUNTRY_TOKENS or last in {
+            c.lower() for c in _LOCATION_COUNTRY_TOKENS
+        }:
+            country = chunks.pop()
+
+    # 3. State — the new last chunk when it is an Indian state or a
+    #    US/CA/AU abbreviation (full names of foreign states are too
+    #    open-ended to guess at).
+    state = None
+    if len(chunks) >= 2:
+        last = chunks[-1].lower()
+        if last in _INDIAN_STATES or last in _STATE_ABBREVIATIONS:
+            state = chunks.pop()
+
+    # 4. City — the (new) last chunk; anything before it is an
+    #    area/locality ("Bandra West, Mumbai").
+    city = chunks[-1] if chunks else None
+
+    return {
+        "city": city,
+        "state": state,
+        "postal_code": postal,
+        "country": country,
+    }
+
+
+# Phone-ish labels — filler's phone splitting used to check only for
+# the literal word "phone", so a mapped "Mobile number" or "Contact
+# number" field was never recognized and the full "+91 …" string was
+# typed into portals that expect the bare national number.
+_PHONE_LABEL_WORDS = (
+    "phone", "mobile", "contact no", "contact number", "telephone",
+    "tel", "whatsapp",
+)
+
+
+def is_phone_label(label):
+    """True when a field label/name denotes a phone number input."""
+    text = _norm(label)
+    return any(word in text for word in _PHONE_LABEL_WORDS)
+
+
+# "Phone (include country code)" — the country-code mention is a
+# parenthetical INSTRUCTION on the phone input itself, not a separate
+# country-code selector. "Phone Country Code" (no parentheses) IS the
+# dedicated picker (the scraper relabels Oracle widgets exactly so).
+_CC_PARENTHETICAL_RE = re.compile(
+    r"[\(\[][^)\]]*country\s*code[\)\]]"
+)
+
+
+def is_country_code_label(label, name=None, autocomplete=None):
+    """True for a DEDICATED phone country-code control — a select whose
+    autocomplete is tel-country-code, a name/id like countryCode, or a
+    label literally saying "country code" (outside parentheses)."""
+    if _norm(autocomplete or "") == "tel-country-code":
+        return True
+
+    name_n = _norm(name or "")
+    if name_n and (
+        "country-code" in name_n
+        or "countrycode" in name_n.replace(" ", "")
+        or "country_code" in name_n.replace(" ", "_")
+    ):
+        return True
+
+    label_n = _norm(label)
+    if "country code" in label_n or "countrycode" in label_n.replace(" ", ""):
+        return not _CC_PARENTHETICAL_RE.search(label_n)
+
+    return False
+
+
+# HTML autocomplete tokens → canonical field keys. The autocomplete
+# attribute is the browser's OWN semantic for the field and is far more
+# reliable than label text on ATS forms. Unknown / unmapped tokens
+# ("shipping", "section-billing", "fax"…) are skipped. Values mapped to
+# None are recognized-but-ignored (we never autofill fax/pager/CC).
+AUTOCOMPLETE_MAP = {
+    "name": "name",
+    "given-name": "first_name",
+    "additional-name": None,
+    "family-name": "last_name",
+    "email": "email",
+    "tel": "phone",
+    "tel-country-code": "phone_country_code",
+    "tel-national": "phone",
+    "mobile": "phone",
+    "fax": None,
+    "pager": None,
+    "street-address": "address",
+    "address-line1": "address_line1",
+    "address-line2": "address_line2",
+    "address-line3": None,
+    "address-level1": "state",
+    "address-level2": "city",
+    "address-level3": None,
+    "country": "country",
+    "country-name": "country",
+    "postal-code": "postal_code",
+    "organization": "current_company",
+    "organization-title": "current_title",
+    "url": "portfolio",
+    "photo": None,
+    "one-time-code": None,
+    "new-password": None,
+    "current-password": None,
+    "cc-name": None,
+    "cc-number": None,
+    "bday": "dob",
+}
+
+
+def autocomplete_key(autocomplete_value):
+    """Canonical alias key for an input's autocomplete attribute.
+
+    "shipping address-line1" → "address_line1", "billing tel" → "phone".
+    Returns None when no token maps to a real key.
+    """
+    if not autocomplete_value or not isinstance(autocomplete_value, str):
+        return None
+    tokens = re.split(r"[\s]+", autocomplete_value.strip().lower())
+    for token in tokens:
+        mapped = AUTOCOMPLETE_MAP.get(token)
+        if mapped:
+            return mapped
+    return None
+
+
+# Major Indian cities → state. A one-token profile location ("Mumbai")
+# splits into city-only; forms that ask State separately then stayed
+# unmatched. This small well-known table closes that gap (explicit
+# profile state values always take precedence).
+_CITY_TO_STATE = {
+    "mumbai": "Maharashtra",
+    "pune": "Maharashtra",
+    "nagpur": "Maharashtra",
+    "thane": "Maharashtra",
+    "navi mumbai": "Maharashtra",
+    "nashik": "Maharashtra",
+    "delhi": "Delhi",
+    "new delhi": "Delhi",
+    "bengaluru": "Karnataka",
+    "bangalore": "Karnataka",
+    "mysuru": "Karnataka",
+    "mysore": "Karnataka",
+    "hyderabad": "Telangana",
+    "secunderabad": "Telangana",
+    "chennai": "Tamil Nadu",
+    "coimbatore": "Tamil Nadu",
+    "madurai": "Tamil Nadu",
+    "kolkata": "West Bengal",
+    "howrah": "West Bengal",
+    "ahmedabad": "Gujarat",
+    "surat": "Gujarat",
+    "vadodara": "Gujarat",
+    "jaipur": "Rajasthan",
+    "lucknow": "Uttar Pradesh",
+    "kanpur": "Uttar Pradesh",
+    "noida": "Uttar Pradesh",
+    "ghaziabad": "Uttar Pradesh",
+    "varanasi": "Uttar Pradesh",
+    "prayagraj": "Uttar Pradesh",
+    "gurugram": "Haryana",
+    "gurgaon": "Haryana",
+    "faridabad": "Haryana",
+    "chandigarh": "Chandigarh",
+    "kochi": "Kerala",
+    "thiruvananthapuram": "Kerala",
+    "indore": "Madhya Pradesh",
+    "bhopal": "Madhya Pradesh",
+    "patna": "Bihar",
+    "visakhapatnam": "Andhra Pradesh",
+    "vijayawada": "Andhra Pradesh",
+    "dehradun": "Uttarakhand",
+    "raipur": "Chhattisgarh",
+    "ranchi": "Jharkhand",
+    "bhubaneswar": "Odisha",
+    "guwahati": "Assam",
+}
+
+
+def state_for_city(city):
+    """State for a well-known city (original-cased), else None."""
+    if not city or not isinstance(city, str):
+        return None
+    return _CITY_TO_STATE.get(_norm(city))
 
 
 # Country codes seen in practice. Matched LONGEST first, so the sort
@@ -696,80 +1029,176 @@ def dismiss_blocking_popups(page):
     return dismissed
 
 
-def click_apply_button(page, apply_actions):
-
-    if not apply_actions:
-        return False
-
-    # Find the first enabled Apply action
-    apply_button = next(
-        (
-            action for action in apply_actions
-            if action.get("enabled", False)
-        ),
-        None
+def _css_attr_escape(value):
+    """Escape a value for use inside a CSS attribute selector string."""
+    return (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\a ")
     )
 
-    if not apply_button:
-        return False
 
-    # 1. Try scraped CSS selector
-    selector = apply_button.get("selector")
+def _click_first_visible(page, selector, timeout_ms=4000):
+    """Click the first VISIBLE+ENABLED match of `selector`.
 
-    if selector:
+    Returns True only when a click actually executed. Handles sticky
+    duplicates, overlays (dismiss + retry) and falls back to a DOM-level
+    click that no overlay can intercept.
+    """
+    try:
         locator = page.locator(selector)
-
-    # 2. Fallback: ID
-    elif apply_button.get("id"):
-        locator = page.locator(
-            f"#{apply_button['id']}"
-        )
-
-    # 3. Fallback: href
-    elif apply_button.get("url"):
-        locator = page.locator(
-            f'{apply_button.get("tag", "*")}[href]'
-        ).filter(
-            has_text=apply_button.get("text", "")
-        )
-
-    # 4. Fallback: text
-    else:
-        locator = page.locator(
-            apply_button.get("tag", "*")
-        ).filter(
-            has_text=apply_button.get("text", "")
-        )
-
-    # Check locator
-    if locator.count() == 0:
+        count = locator.count()
+    except Exception:
         return False
 
-    locator = locator.first
+    target = None
+    for i in range(count):
+        candidate = locator.nth(i)
+        try:
+            if candidate.is_visible() and candidate.is_enabled():
+                target = candidate
+                break
+        except Exception:
+            continue
 
-    if not locator.is_visible():
+    if target is None:
         return False
-
-    if not locator.is_enabled():
-        return False
-
-    # Dismiss overlay popups first; if the click still fails
-    # because something intercepts pointer events, retry once after
-    # another dismissal, and finally fall back to a DOM-level click
-    # (a synthetic el.click() is not blocked by overlays).
-    dismiss_blocking_popups(page)
 
     try:
-        locator.click(timeout=10000)
+        target.click(timeout=timeout_ms)
         return True
     except Exception:
-        dismiss_blocking_popups(page)
-        try:
-            locator.click(timeout=5000)
+        pass
+
+    # An overlay intercepted the pointer — dismiss and retry once.
+    dismiss_blocking_popups(page)
+    try:
+        target.click(timeout=timeout_ms)
+        return True
+    except Exception:
+        pass
+
+    # DOM-level click: works even under overlays and for detached
+    # re-rendered nodes that still resolve to an element handle.
+    try:
+        target.evaluate("el => el.click()")
+        return True
+    except Exception:
+        return False
+
+
+# Generic Apply selectors used when EVERY scraped action failed — the
+# page may have re-rendered between jd_scrap and the click (the local
+# AI eligibility check in between can take tens of seconds), so all
+# scraped selectors can go stale while a perfectly ordinary
+# "Apply now" button sits on the page.
+_GENERIC_APPLY_SELECTORS = [
+    'a[href*="/apply"]',
+    'a[href*="/Apply"]',
+    'button:has-text("Apply now")',
+    'a:has-text("Apply now")',
+    '[role="button"]:has-text("Apply now")',
+    'button:has-text("Apply")',
+    'a:has-text("Apply")',
+    '[role="button"]:has-text("Apply")',
+    'button:has-text("Easy Apply")',
+    'a:has-text("Easy Apply")',
+    'button:has-text("Start application")',
+    'a:has-text("Start application")',
+    'button:has-text("Submit application")',
+    'a:has-text("Submit application")',
+    "#apply",
+    "#apply-button",
+    "#applyButton",
+    "#apply_now",
+    ".apply-button",
+    ".apply-btn",
+    ".btn-apply",
+    ".apply-now",
+    ".applyButton",
+    'input[type="submit"][value*="Apply"]',
+    'input[type="button"][value*="Apply"]',
+]
+
+
+def _apply_action_selectors(action):
+    """Locator candidates for one scraped apply action, best first."""
+    selectors = []
+
+    # 1. The scraped CSS selector (most precise when still fresh).
+    selector = action.get("selector")
+    if selector:
+        selectors.append(selector)
+
+    # 2. Exact id.
+    if action.get("id"):
+        selectors.append(f'[id="{_css_attr_escape(action["id"])}"]')
+
+    # 3. Exact href — icon-only anchors (empty text, /apply href) used
+    #    to fall through to a has_text("") filter that matched EVERY
+    #    link on the page and clicked a random one.
+    url = action.get("url")
+    tag = (action.get("tag") or "").lower()
+    if url and tag == "a":
+        selectors.append(f'a[href="{_css_attr_escape(url)}"]')
+
+    # 4. Text — the tag's own engine first, then the generic tags.
+    text = str(action.get("text") or "").strip()
+    if text and len(text) <= 40:
+        safe = text.replace("\n", " ")
+        for engine_tag in ([tag] if tag in ("button", "a") else []):
+            selectors.append(f'{engine_tag}:has-text("{safe}")')
+        selectors.extend([
+            f'button:has-text("{safe}")',
+            f'a:has-text("{safe}")',
+            f'[role="button"]:has-text("{safe}")',
+        ])
+
+    # Dedupe, preserve order.
+    seen = set()
+    out = []
+    for sel in selectors:
+        if sel and sel not in seen:
+            seen.add(sel)
+            out.append(sel)
+    return out
+
+
+def click_apply_button(page, apply_actions):
+    """Click the job's Apply button.
+
+    The old version tried ONLY the first enabled action and gave up the
+    moment its scraped selector went stale (SPA re-render after the
+    eligibility check, overlay popups, icon-only buttons with empty
+    text). Now every action is tried with several locator strategies,
+    followed by generic Apply selectors, so a visible Apply button on
+    the page is virtually always clicked.
+    """
+    if not apply_actions:
+        actions = []
+    else:
+        actions = [
+            action for action in apply_actions
+            if isinstance(action, dict)
+            and action.get("enabled") is not False
+        ]
+
+    # A cookie/subscription wall can cover the button from the start.
+    dismiss_blocking_popups(page)
+
+    # 1. Every scraped action, each with its own locator candidates.
+    for action in actions:
+        for selector in _apply_action_selectors(action):
+            if _click_first_visible(page, selector):
+                return True
+
+    # 2. Generic fallbacks — the page re-rendered or the scrape missed it.
+    for selector in _GENERIC_APPLY_SELECTORS:
+        if _click_first_visible(page, selector):
             return True
-        except Exception:
-            locator.evaluate("el => el.click()")
-            return True
+
+    return False
 
 
 # ==========================================

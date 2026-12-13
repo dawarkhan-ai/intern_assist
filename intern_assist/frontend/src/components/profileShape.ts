@@ -13,6 +13,16 @@ export interface PersonalInfo {
   email: string
   phone: string
   location: string
+  /** Address block — application forms ask for these separately
+   * (Address line 1/2, City, State, Pin code, Country). The backend
+   * filler maps each to its own form field; when they are empty the
+   * mapper still derives City/State/Pin from `location`. */
+  address_line1: string
+  address_line2: string
+  city: string
+  state: string
+  postal_code: string
+  country: string
   linkedin: string
   github: string
   portfolio: string
@@ -65,6 +75,12 @@ export function emptyProfile(): CandidateProfile {
       email: '',
       phone: '',
       location: '',
+      address_line1: '',
+      address_line2: '',
+      city: '',
+      state: '',
+      postal_code: '',
+      country: '',
       linkedin: '',
       github: '',
       portfolio: '',

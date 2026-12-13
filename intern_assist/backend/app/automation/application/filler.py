@@ -44,15 +44,15 @@ def fill(page, mapped_output, resume_path=None, config=None):
             label = app_ut._norm(item.get("label"))
             value = field_value(item)
 
-            if value and "phone" in label:
+            # Alias-aware phone detection — the old literal "phone" in
+            # label check never matched "Mobile number" / "Contact
+            # number", so the full "+91 …" string was typed into
+            # portals that expect the bare national number.
+            if value and app_ut.is_phone_label(label):
 
                 # Shared splitter — also handles separator-less
                 # ("+919876543210") and trunk-prefixed ("09876543210")
-                # numbers the old regex silently rejected. Labels that
-                # merely MENTION the country code ("Phone (include
-                # country code)") are fine here: a dedicated CC picker
-                # only holds "+91"-style values, which split_phone_parts
-                # rejects via its minimum-length guard.
+                # numbers the old regex silently rejected.
                 cc, number = app_ut.split_phone_parts(value)
 
                 if cc and number:
@@ -77,6 +77,111 @@ def fill(page, mapped_output, resume_path=None, config=None):
             raise RuntimeError(
                 f"Verification mismatch: expected={expected!r}, actual={actual!r}"
             )
+
+    def _attr_escape(value):
+        return (
+            str(value)
+            .replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\n", "\\a ")
+        )
+
+    def resolve_locator(field, selector):
+        """Locate a field's control even after an SPA re-render.
+
+        The scraped selector goes stale when the page re-renders between
+        scrape and fill (modals, lazy hydration, React updates). Fall
+        back to the field's stable attributes — id, name, autocomplete,
+        placeholder — in that order. When several nodes match, the first
+        VISIBLE one is returned.
+        """
+        candidates = []
+
+        if selector:
+            candidates.append(selector)
+
+        if field.get("id"):
+            candidates.append(f'[id="{_attr_escape(field["id"])}"]')
+
+        if field.get("name"):
+            tag = field.get("tag") or ""
+            base = f'{tag}[name="{_attr_escape(field["name"])}"]' if tag \
+                else f'[name="{_attr_escape(field["name"])}"]'
+            candidates.append(base)
+
+        if field.get("autocomplete"):
+            candidates.append(
+                f'[autocomplete="{_attr_escape(field["autocomplete"])}"]'
+            )
+
+        if field.get("placeholder"):
+            candidates.append(
+                f'[placeholder="{_attr_escape(field["placeholder"])}"]'
+            )
+
+        for sel in candidates:
+            try:
+                locator = page.locator(sel)
+                count = locator.count()
+            except Exception:
+                continue
+
+            if count == 0:
+                continue
+
+            if count == 1:
+                return locator
+
+            # Several matches — first VISIBLE one (sticky headers keep
+            # hidden copies of inputs in the DOM).
+            for i in range(count):
+                candidate = locator.nth(i)
+                try:
+                    if candidate.is_visible():
+                        return candidate
+                except Exception:
+                    continue
+            continue
+
+        return None
+
+    def set_input_value(locator, value):
+        """Type a value with a framework-safe fallback.
+
+        locator.fill() handles plain inputs, but React/Vue-controlled
+        inputs (value managed in component state) can silently revert a
+        fill that bypassed their change handlers. When fill+verify
+        fails, set the value through the native property descriptor and
+        dispatch real input/change events so the framework picks it up.
+        """
+        value = str(value)
+
+        try:
+            locator.fill(value, timeout=5000)
+            verify_input(locator, value)
+            return
+        except Exception:
+            pass
+
+        # Framework-safe DOM-level fill
+        locator.evaluate(
+            """(el, value) => {
+                const proto = Object.getPrototypeOf(el);
+                const descriptor =
+                    Object.getOwnPropertyDescriptor(proto, "value") ||
+                    Object.getOwnPropertyDescriptor(
+                        HTMLInputElement.prototype, "value"
+                    );
+                descriptor.set.call(el, value);
+                el.dispatchEvent(new Event("input", {bubbles: true}));
+                el.dispatchEvent(new Event("change", {bubbles: true}));
+            }""",
+            arg=value,
+        )
+
+        page.wait_for_timeout(200)
+
+        verify_input(locator, value)
 
     def set_choice(locator):
         """Robust radio/checkbox selection.
@@ -574,8 +679,16 @@ def fill(page, mapped_output, resume_path=None, config=None):
 
     country_code, phone_number = get_phone_parts(fields)
 
+    # Alias-aware CC detection — scraper hints (autocomplete
+    # tel-country-code), name/id (countryCode) and literal labels all
+    # count; a phone input that merely mentions "(include country
+    # code)" does not.
     has_country_field = any(
-        "country code" in app_ut._norm(field.get("label"))
+        app_ut.is_country_code_label(
+            field.get("label"),
+            name=field.get("name") or field.get("id"),
+            autocomplete=field.get("autocomplete"),
+        )
         for field in fields
     )
 
@@ -795,18 +908,13 @@ def fill(page, mapped_output, resume_path=None, config=None):
                 "select", "combobox", "dropdown", "selectbox",
             ):
 
-                if not selector:
+                locator = resolve_locator(field, selector)
+
+                if locator is None:
 
                     raise RuntimeError(
-                        "Dropdown selector missing."
-                    )
-
-                locator = page.locator(selector)
-
-                if locator.count() != 1:
-
-                    raise RuntimeError(
-                        f"Selector matched {locator.count()} elements."
+                        "Dropdown control not found (selector stale, "
+                        "no id/name/autocomplete fallback)."
                     )
 
                 option = resolve_option(field, value)
@@ -883,9 +991,23 @@ def fill(page, mapped_output, resume_path=None, config=None):
                             "Dropdown option has no value."
                         )
 
-                    locator.select_option(
-                        value=str(option_value)
-                    )
+                    try:
+
+                        locator.select_option(
+                            value=str(option_value)
+                        )
+
+                    except Exception:
+
+                        # Option value may be an internal id the page
+                        # re-rendered; retry by visible label.
+                        locator.select_option(
+                            label=str(
+                                option.get("text")
+                                or option.get("label")
+                                or option_value
+                            )
+                        )
 
                     verify_input(locator, option_value)
 
@@ -900,18 +1022,12 @@ def fill(page, mapped_output, resume_path=None, config=None):
                 "contenteditable",
             ):
 
-                if not selector:
+                locator = resolve_locator(field, selector)
+
+                if locator is None:
 
                     raise RuntimeError(
-                        "Contenteditable selector missing."
-                    )
-
-                locator = page.locator(selector)
-
-                if locator.count() != 1:
-
-                    raise RuntimeError(
-                        f"Selector matched {locator.count()} elements."
+                        "Contenteditable control not found."
                     )
 
                 if locator.is_disabled():
@@ -945,18 +1061,14 @@ def fill(page, mapped_output, resume_path=None, config=None):
                 # inputs. "Unsupported field type: unknown" used to
                 # abort the fill of an otherwise well-mapped field.
 
-                if not selector:
+                locator = resolve_locator(field, selector)
+
+                if locator is None:
 
                     raise RuntimeError(
-                        "Input selector missing."
-                    )
-
-                locator = page.locator(selector)
-
-                if locator.count() != 1:
-
-                    raise RuntimeError(
-                        f"Selector matched {locator.count()} elements."
+                        "Input control not found (scraped selector stale "
+                        "and no id/name/autocomplete/placeholder fallback "
+                        "matched)."
                     )
 
                 if locator.is_disabled():
@@ -967,15 +1079,35 @@ def fill(page, mapped_output, resume_path=None, config=None):
 
                 final_value = value
 
+                # Phone splitting — alias-aware: any phone-ish label
+                # ("Mobile number", "Contact no"…) paired with a
+                # dedicated country-code control gets the bare national
+                # number, not the full "+91 …" string.
                 if (
-                    "phone" in label_n
-                    and "country code" not in label_n
+                    app_ut.is_phone_label(label_n)
+                    and not app_ut.is_country_code_label(
+                        label_n, name=field.get("name")
+                    )
                     and has_country_field
                     and country_code
                     and phone_number
                 ):
 
                     final_value = phone_number
+
+                # maxlength — truncate instead of failing verification
+                # (portals truncate silently, so filling the full string
+                # was reported as a verification mismatch).
+                constraints = field.get("constraints") or {}
+                max_length = constraints.get("max_length")
+
+                if (
+                    max_length
+                    and isinstance(final_value, str)
+                    and len(final_value) > int(max_length)
+                ):
+
+                    final_value = final_value[:int(max_length)]
 
                 if locator.get_attribute("readonly") is not None:
 
@@ -1024,9 +1156,43 @@ def fill(page, mapped_output, resume_path=None, config=None):
                             "Readonly field requires manual review."
                         )
 
-                locator.fill(str(final_value))
+                try:
 
-                verify_input(locator, final_value)
+                    set_input_value(locator, final_value)
+
+                except Exception:
+
+                    # Type-aware normalization retry: tel inputs reject
+                    # formatting, number inputs reject unit words.
+                    _norm_candidate = None
+
+                    if field_type == "tel" or (
+                        field.get("input_type") == "tel"
+                    ):
+
+                        _norm_candidate = re.sub(
+                            r"\D", "", str(final_value)
+                        )
+
+                    elif field_type == "number":
+
+                        _norm_candidate = re.sub(
+                            r"[^\d.\-]", "", str(final_value)
+                        )
+
+                    if (
+                        _norm_candidate is not None
+                        and _norm_candidate != str(final_value)
+                        and _norm_candidate
+                    ):
+
+                        set_input_value(locator, _norm_candidate)
+
+                        final_value = _norm_candidate
+
+                    else:
+
+                        raise
 
             else:
 
