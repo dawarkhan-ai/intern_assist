@@ -24,15 +24,14 @@ the rest of the API. A user can only watch/control their OWN run.
 
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException, Request, \
-    WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, \
+    WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from app.core.security import get_current_user, decode_access_token
 from app.db.models import User
 from app.services.session_store import UnknownSessionError, store
 from app.services.vnc_manager import vnc_manager
-from app.services.frame_store import frame_store
 from app.core.config import (
     NOVNC_STATIC_DIR,
     REMOTE_BROWSER_CONTROL,
@@ -76,17 +75,15 @@ def browser_status(session_id: str,
     session = _require_live_session(session_id, user)
     handle = vnc_manager.get(session_id)
     active = handle is not None
-    frame = None if active else frame_store.get(session_id)
     if active:
-        reason = None
-    elif frame is not None:
         reason = None
     elif vnc_manager.missing_vnc_binaries():
         reason = ("No live VNC stream for this session — the server is "
                   "missing binaries: "
                   + ", ".join(vnc_manager.missing_vnc_binaries())
-                  + ". Install xvfb + x11vnc to enable the live view; "
-                  "the run itself continues normally.")
+                  + ". Deploy the backend with docker-compose.yml to "
+                    "enable the live view; the run itself continues "
+                    "normally.")
     else:
         reason = ("No live VNC stream for this session — it is either "
                   "finished, or the stream was not available on the "
@@ -94,61 +91,16 @@ def browser_status(session_id: str,
     return {
         "session_id": session_id,
         "status": session["status"],
-        "available": active or frame is not None,
-        # vnc: full interactive stream; screenshot: read-only frames
-        # (host without Xvfb/x11vnc — Windows/macOS); fallback: nothing.
-        "mode": ("vnc" if active
-                 else "screenshot" if frame is not None else "fallback"),
+        "available": active,
+        # vnc: full interactive stream; fallback: nothing (feature off
+        # or the host cannot run it).
+        "mode": "vnc" if active else "fallback",
         "display": f":{handle.display}" if handle else None,
         "width": handle.width if handle else None,
         "height": handle.height if handle else None,
         "enabled": REMOTE_BROWSER_CONTROL,
         "reason": reason,
     }
-
-
-def _frame_user(request: Request) -> User:
-    """Auth for the /frame endpoint. The consumer is an ``<img src>``,
-    which cannot set an Authorization header — the JWT is accepted as
-    ``?token=`` (the Bearer header still works for API-style callers)."""
-    auth = request.headers.get("authorization", "")
-    token = auth[7:].strip() if auth.lower().startswith("bearer ") else None
-    if not token:
-        token = request.query_params.get("token")
-    if not token:
-        raise HTTPException(401, "Not authenticated.")
-    user_id = decode_access_token(token)
-    if not user_id:
-        raise HTTPException(401, "Invalid or expired token.")
-    try:
-        from app.db.engine import session_scope
-        from app.db.repository import get_user_by_id
-        with session_scope() as db:
-            user = get_user_by_id(db, user_id)
-    except Exception as exc:  # noqa: BLE001 — DB down: refuse the frame
-        raise HTTPException(503, "Authentication backend unavailable.") from exc
-    if user is None:
-        raise HTTPException(401, "Unknown user.")
-    return user
-
-
-@router.get("/applications/{session_id}/frame",
-            response_model=None)
-def browser_frame(session_id: str,
-                  user: User = Depends(_frame_user)):
-    """The latest screenshot frame of this run's page (JPEG), for the
-    screenshot-mode live view. 404 until the first frame exists; the
-    frontend keeps polling — frames appear once the page opens.
-
-    Auth accepts the JWT either as an ``Authorization: Bearer`` header
-    or as ``?token=`` — the consumer is an ``<img src>``, which cannot
-    send headers."""
-    _require_live_session(session_id, user)
-    frame = frame_store.get(session_id)
-    if frame is None:
-        raise HTTPException(404, "No frame yet for this session.")
-    _ts, jpeg = frame
-    return Response(jpeg, media_type="image/jpeg")
 
 
 @router.post("/applications/{session_id}/browser/attach")

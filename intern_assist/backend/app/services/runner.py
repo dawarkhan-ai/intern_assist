@@ -67,7 +67,6 @@ from app.automation.job_details import jd_scrap, jd_parse, check_eligibility
 from app.automation.application import click_apply_button, run_application_flow
 from app.automation.application.exceptions import ApplicationCancelled
 from app.services.vnc_manager import vnc_manager
-from app.services.frame_store import frame_store, capture_page_frame
 
 
 logger = get_logger()
@@ -96,28 +95,17 @@ _BROWSER_LAUNCH_ARGS = [
 ]
 
 
-def _make_interact_cb(session_id: str, page_slot=None):
+def _make_interact_cb(session_id: str):
     """Build the callback handed to run_application_flow: the pause is
     recorded on the session and the runner thread waits for the user to
     resume (or cancel) it through the API.
-
-    With ``page_slot`` given (screenshot mode — hosts without VNC) the
-    pause does not just block: it loops capturing a frame every ~2s, so
-    the frontend's screenshot live view keeps updating while the
-    automation waits. All Playwright calls stay on THIS thread (the
-    runner's own) — the sync API forbids cross-thread use.
     """
     def interact(message: str) -> None:
         store.pause_for_manual_action(session_id, message)
         logger.info("Manual action needed (session %s): %s", session_id, message)
-        page = page_slot[0] if page_slot is not None else None
-        if page is None:
-            outcome = store.wait_for_resume(
-                session_id, timeout=MANUAL_PAUSE_TIMEOUT_SECONDS
-            )
-        else:
-            outcome = _wait_with_frames(
-                session_id, page)
+        outcome = store.wait_for_resume(
+            session_id, timeout=MANUAL_PAUSE_TIMEOUT_SECONDS
+        )
         if outcome == CANCELLED:
             raise ApplicationCancelled("Cancelled by user.")
         if outcome == TIMEOUT:
@@ -126,20 +114,6 @@ def _make_interact_cb(session_id: str, page_slot=None):
                 "run aborted."
             )
     return interact
-
-
-def _wait_with_frames(session_id: str, page) -> str:
-    """Pause loop with live frames (screenshot mode): poll the session
-    every ~2s (instead of one long blocking wait), capturing a frame on
-    each tick. Ends with the same outcomes as wait_for_resume."""
-    import time as _time
-    deadline = _time.monotonic() + MANUAL_PAUSE_TIMEOUT_SECONDS
-    while _time.monotonic() < deadline:
-        capture_page_frame(session_id, page)
-        outcome = store.poll_resume(session_id, timeout=2.0)
-        if outcome is not None:
-            return outcome
-    return TIMEOUT
 
 
 def _close_quietly(resource, label: str) -> None:
@@ -229,13 +203,8 @@ def run_job_application(url: str, session_id: str | None = None,
                              message="Starting browser…")
 
     interact_cb = None
-    # Screenshot mode: the interact callback needs the page to capture
-    # frames during the manual pause — but the page only exists AFTER the
-    # browser launches, while the callback must be built before. A small
-    # mutable holder bridges the two moments (the closure reads it late).
-    page_slot: list = [None]
     if session_id:
-        interact_cb = _make_interact_cb(session_id, page_slot)
+        interact_cb = _make_interact_cb(session_id)
 
     summary = {"url": url, "eligible": None, "pages_filled": 0,
                "final_review": False}
@@ -269,10 +238,11 @@ def run_job_application(url: str, session_id: str | None = None,
                             session_id,
                             message=("Live browser view unavailable — "
                                      f"missing on the server: "
-                                     f"{', '.join(missing)}. Install "
-                                     "xvfb + x11vnc to enable it; the run "
-                                     "continues with a local browser "
-                                     "window."),
+                                     f"{', '.join(missing)}. Deploy the "
+                                     "backend with docker-compose (see "
+                                     "docker-compose.yml) to enable it; "
+                                     "the run continues with a local "
+                                     "browser window."),
                         )
                     else:
                         store.update_session(
@@ -288,14 +258,6 @@ def run_job_application(url: str, session_id: str | None = None,
             if vnc_handle is not None:
                 launch_env = {**os.environ,
                               "DISPLAY": f":{vnc_handle.display}"}
-            # FALLBACK — screenshot frames: when the VNC share cannot run
-            # on this host (Windows/macOS — Xvfb/x11vnc are Linux-only)
-            # the live view is NOT silently missing. The runner thread
-            # captures frames at key moments and during manual pauses
-            # (see _make_interact_cb / _capture helpers) — Playwright's
-            # sync API forbids capturing from any other thread.
-            screenshot_mode = (session_id and vnc_handle is None
-                               and REMOTE_BROWSER_CONTROL)
             # A headless Chrome (chrome-headless-shell) never opens a real
             # X window — the VNC stream would show an empty black screen
             # while the automation happily fills forms. Whenever the VNC
@@ -334,34 +296,16 @@ def run_job_application(url: str, session_id: str | None = None,
                 # the whole virtual screen — fine, that is what we want.)
                 context = browser.new_context(no_viewport=True)
                 page = context.new_page()
-                # Screenshot fallback live view — only when there is no
-                # VNC stream (Windows/macOS hosts) and the feature flag
-                # is on. Frames are captured on THIS thread: the pause
-                # loop inside interact_cb reads the page through
-                # page_slot, plus a capture after each major step below.
-                if screenshot_mode:
-                    page_slot[0] = page
-                    store.update_session(
-                        session_id,
-                        message=("Live browser view (screenshot mode) — "
-                                 "frames refresh every ~2s on this host "
-                                 "(no VNC). Control the real window "
-                                 "locally."),
-                    )
                 # domcontentloaded instead of the default 'load': heavy
                 # job boards keep trackers/ads loading for minutes and
                 # the run timed out before the form even appeared.
                 page.goto(url, wait_until="domcontentloaded",
                           timeout=60000)
                 _check_cancelled()
-                if screenshot_mode:
-                    capture_page_frame(session_id, page)
 
                 # 2. Job details — scrape and parse the job post.
                 raw_web_data = jd_scrap(page)
                 logger.info("Raw web data scraped.")
-                if screenshot_mode:
-                    capture_page_frame(session_id, page)
 
                 web_data = jd_parse(page, raw_web_data)
                 logger.info("Web data parsed.")
@@ -430,8 +374,6 @@ def run_job_application(url: str, session_id: str | None = None,
                 #    would scrape the job listing (no form) and the first
                 #    application page never filled.
                 clicked = click_apply_button(page, web_data["apply_actions"])
-                if screenshot_mode:
-                    capture_page_frame(session_id, page)
                 if clicked:
                     logger.info("Apply button clicked.")
                 else:
@@ -452,8 +394,6 @@ def run_job_application(url: str, session_id: str | None = None,
                 # application page never got filled).
                 listing_page = page
                 page = _switch_to_application_page(context, page, logger)
-                if screenshot_mode:
-                    capture_page_frame(session_id, page)
 
                 # The resume PDF (user's stored BYTEA version when user_id is
                 # given, legacy file otherwise) is only needed when a form has
@@ -486,10 +426,6 @@ def run_job_application(url: str, session_id: str | None = None,
                 #    the Chrome window stayed open after the submit.
                 _close_quietly(context, "browser context")
                 _close_quietly(browser, "browser")
-                # Screenshot mode: the run's browser is gone — drop the
-                # stale frame so /frame 404s and the panel folds away.
-                if screenshot_mode and session_id:
-                    frame_store.pop(session_id)
                 # NEW — the session's VNC pair goes down with the browser;
                 # a still-open noVNC view in the frontend simply sees the
                 # stream end (and the run is terminal in the store).

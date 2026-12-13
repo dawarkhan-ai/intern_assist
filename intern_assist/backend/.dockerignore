@@ -1,0 +1,15 @@
+# Keep secrets and local junk out of the build context.
+.env
+.env.*
+!.env.example
+
+__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# Local caches / venvs — never bake these in.
+data/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/

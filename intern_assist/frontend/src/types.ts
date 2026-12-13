@@ -146,9 +146,9 @@ export interface BrowserStatusResponse {
   session_id: string
   status: RunStatus
   available: boolean
-  /** "vnc": interactive VNC stream; "screenshot": read-only frames
-   *  (host without Xvfb/x11vnc — Windows/macOS); "fallback": none. */
-  mode: 'vnc' | 'screenshot' | 'fallback'
+  /** "vnc": interactive VNC stream; "fallback": no stream (feature off
+   *  or the host cannot run it). */
+  mode: 'vnc' | 'fallback'
   display: string | null
   width: number | null
   height: number | null

@@ -1,5 +1,8 @@
 # --- Existing (unchanged) ---
-playwright>=1.40.0
+# Pinned to match the Docker base image tag (backend/Dockerfile:
+# mcr.microsoft.com/playwright/python:v1.49.1-jammy) — the bundled
+# Chromium must match the installed driver. Bump the two together.
+playwright==1.49.1
 ollama>=0.3.0
 fastapi>=0.110.0
 uvicorn>=0.29.0
@@ -20,4 +23,6 @@ PyMuPDF==1.24.0
 # --- NEW: Remote Browser Control ---
 # WebSocket bridge (VNC ⇄ browser) runs on the websockets library via
 # uvicorn's ASGI layer; no new Python dependency is strictly required.
-# System packages (not pip): xvfb x11vnc novnc
+# System packages (not pip): xvfb x11vnc novnc — the backend/Dockerfile
+# image ships all three, which is the recommended way to enable the
+# live browser view (native Windows cannot run these X11 tools).

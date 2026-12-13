@@ -374,6 +374,36 @@ The first start connects to the database and (with `DB_AUTO_CREATE=true`)
 creates the tables. Interactive API docs: `http://127.0.0.1:8000/docs` — use
 the **Authorize** button (username = email, password = your password).
 
+### 5. Remote Browser Control — run the backend in Docker (recommended)
+
+The "Live browser — you can take over" panel needs **Xvfb + x11vnc + noVNC**
+in the environment the backend runs in. These are X11 tools and do not exist
+as native Windows binaries, so on a Windows host the bare-metal setup cannot
+enable the live view. The repo ships a ready container that ships all three
+(plus Chrome) — the frontend and its noVNC panel work unchanged.
+
+```bash
+# one time: configure the backend
+cp intern_assist/backend/.env.example intern_assist/backend/.env
+#   edit .env → DATABASE_URL + a strong JWT_SECRET_KEY
+
+# build + run (from the repo root, where docker-compose.yml lives)
+docker compose up --build
+```
+
+Then start the frontend on the host exactly as in step 3 — it talks to
+`http://localhost:8000` either way. Notes:
+
+* `docker-compose.yml` points `OLLAMA_HOST` at
+  `http://host.docker.internal:11434`, i.e. Ollama running on the host. If
+  your Ollama lives elsewhere, override it there.
+* Playwright is pinned in `requirements.txt` to match the base image tag
+  (`backend/Dockerfile` uses `v1.49.1-jammy` ⇄ `playwright==1.49.1`). Bump
+  the two together.
+* Alternative (Linux/WSL2, no Docker): `sudo apt-get install xvfb x11vnc
+  novnc`, then run the backend as in step 4. On native Windows this is not
+  available — use the Docker path.
+
 ---
 
 ## Configuration

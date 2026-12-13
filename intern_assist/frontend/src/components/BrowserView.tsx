@@ -19,7 +19,7 @@
  */
 
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { api, browserStreamUrl, API_URL } from '../api'
 import type { Run } from '../types'
 import { isTerminal } from '../types'
@@ -29,7 +29,6 @@ interface BrowserViewProps {
 }
 
 const POLL_INTERVAL_MS = 3000
-const FRAME_POLL_INTERVAL_MS = 2000
 
 export default function BrowserView({ run }: BrowserViewProps) {
   const [expanded, setExpanded] = useState(true)
@@ -48,24 +47,6 @@ export default function BrowserView({ run }: BrowserViewProps) {
   })
 
   const info = statusQuery.data
-
-  // Screenshot mode — the host has no VNC (Windows/macOS): the backend
-  // captures frames of the automation page and serves the latest one
-  // at /frame. Polling bumps the src (cache-buster) so the <img> gets
-  // the new frame; a 404 (no frame yet / stream over) just retries on
-  // the next tick.
-  const [frameKey, setFrameKey] = useState(0)
-  const screenshotMode = info?.mode === 'screenshot'
-  useEffect(() => {
-    if (!screenshotMode || isTerminal(run.status)) return
-    const t = setInterval(() => setFrameKey((k) => k + 1),
-                           FRAME_POLL_INTERVAL_MS)
-    return () => clearInterval(t)
-  }, [screenshotMode, run.status])
-  const frameSrc = useMemo(
-    () => api.getBrowserFrameUrl(run.id) + `&_=${frameKey}`,
-    [run.id, frameKey],
-  )
 
   // The iframe src: noVNC's vnc.html takes host/port/path/token params
   // for an auto-connecting view. 'host' must be the BACKEND host (the
@@ -134,53 +115,7 @@ export default function BrowserView({ run }: BrowserViewProps) {
     )
   }
 
-  // Screenshot mode — read-only live frames (host without VNC).
-  if (screenshotMode) {
-    return (
-      <section className="card browser-card">
-        <div className="browser-head">
-          <h2>Live browser (screenshots)</h2>
-          <div className="browser-head-actions">
-            <span className="live-chip" title="Frames refresh every ~2s">
-              live ~2s
-            </span>
-            <button
-              className="btn btn-ghost btn-small"
-              onClick={() => setFrameKey((k) => k + 1)}
-              title="Refresh the frame now"
-            >
-              Refresh
-            </button>
-            <button
-              className="btn btn-ghost btn-small"
-              onClick={() => setExpanded((v) => !v)}
-            >
-              {expanded ? 'Hide' : 'Show'}
-            </button>
-          </div>
-        </div>
-        <p className="browser-hint">
-          This is a read-only live view of the automated browser on a host
-          without VNC (Windows/macOS) — frames refresh every ~2s. Manual
-          work (extra fields, the final Submit) happens in the real
-          browser window on the machine running the backend; this panel
-          lets you watch the progress.
-        </p>
-        {expanded && (
-          <div className="browser-frame">
-            <img
-              key={frameKey}
-              src={frameSrc}
-              alt="Live screenshot of the automated browser"
-              className="browser-frame-img"
-              onError={() => setFrameKey((k) => k + 1)}
-            />
-          </div>
-        )}
-      </section>
-    )
-  }
-
+  // VNC view — the full interactive noVNC stream.
   return (
     <section className="card browser-card">
       <div className="browser-head">

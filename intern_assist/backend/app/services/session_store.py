@@ -206,24 +206,6 @@ class SessionStore:
             self._outcomes[session_id] = None
         return outcome or (RESUMED if awakened else TIMEOUT)
 
-    def poll_resume(self, session_id: str, timeout: float) -> str | None:
-        """Short-horizon variant of wait_for_resume for the screenshot
-        pause loop: wait at most ``timeout`` for a resume/cancel and
-        return the outcome, or None when nothing happened yet (caller
-        keeps looping). Same event/outcome plumbing, no long block."""
-        with self._lock:
-            event = self._resume_events.get(session_id)
-        if event is None:
-            raise UnknownSessionError(session_id)
-        awakened = event.wait(timeout=timeout)
-        if not awakened:
-            return None
-        with self._lock:
-            outcome = self._outcomes.get(session_id)
-            event.clear()
-            self._outcomes[session_id] = None
-        return outcome or RESUMED
-
     def is_cancelled(self, session_id: str) -> bool:
         """True once the user cancelled the session (checked by the runner
         between steps so a cancel also stops a run that is not paused)."""

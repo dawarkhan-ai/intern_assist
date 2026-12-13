@@ -240,11 +240,6 @@ export const api = {
     request<BrowserStatusResponse>(`/applications/${id}/browser/attach`, {
       method: 'POST',
     }),
-
-  /** GET /applications/{id}/frame — the latest screenshot frame of the
-   *  run (JPEG). Used only in screenshot mode (hosts without VNC). */
-  getBrowserFrameUrl: (id: string) =>
-    `${API_URL}/applications/${id}/frame?token=${encodeURIComponent(getAuthToken() ?? '')}`,
 }
 
 /** NEW — WebSocket URL for a session's live VNC bridge. The JWT rides as
