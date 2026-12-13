@@ -142,6 +142,15 @@ body {
   display: block;
 }
 
+/* Screenshot-mode frame — a plain <img> (no aspect-ratio wrapper: the
+   JPEG carries its own size, and the run's window ratio varies). */
+.browser-frame-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 0;
+}
+
 .browser-unavailable {
   border-style: dashed;
 }
