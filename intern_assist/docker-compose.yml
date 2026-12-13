@@ -1,0 +1,36 @@
+# intern_assist — backend deployment with Remote Browser Control enabled.
+#
+# First time:
+#   cp backend/.env.example backend/.env
+#   # Edit .env → DATABASE_URL + JWT_SECRET_KEY
+#   docker compose up --build -d
+#
+# Backend API: http://localhost:8000
+# Swagger Docs: http://localhost:8000/docs
+#
+# Frontend:
+#   cd frontend
+#   npm install
+#   npm.cmd run dev
+#   → http://localhost:5173
+
+services:
+  backend:
+    build:
+      context: ./backend
+
+    ports:
+      - "8000:8000"
+
+    env_file:
+      - ./backend/.env
+
+    environment:
+      APP_HOST: 0.0.0.0
+      OLLAMA_HOST: http://host.docker.internal:11434
+      REMOTE_BROWSER_CONTROL: "true"
+      NOVNC_STATIC_DIR: /usr/share/novnc
+
+    shm_size: "2gb"
+
+    restart: unless-stopped
