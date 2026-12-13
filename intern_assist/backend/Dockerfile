@@ -11,6 +11,9 @@
 # image tag (v1.49.1-jammy ⇄ playwright==1.49.1). Bump both together.
 FROM mcr.microsoft.com/playwright/python:v1.49.1-jammy
 
+ENV TZ=Asia/Kolkata
+ARG DEBIAN_FRONTEND=noninteractive
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     NOVNC_STATIC_DIR=/usr/share/novnc
