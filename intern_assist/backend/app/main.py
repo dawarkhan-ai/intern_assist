@@ -68,7 +68,8 @@ from app.db.engine import init_db
 from app.db.models import User
 from app.routers import auth as auth_router
 from app.routers import user_data
-from app.services.runner import ApplicationCancelled, run_job_application
+from app.services.runner import run_job_application
+from app.automation.application.exceptions import ApplicationCancelled
 from app.services.session_store import (
     CANCELLED,
     COMPLETED,

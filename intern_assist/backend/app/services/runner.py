@@ -18,13 +18,18 @@ Flow:
                       still never submits by itself.
 
 CHANGED (browser lifecycle — the three long-standing browser bugs):
-* Launch flags (``--start-maximized``, ``--disable-gpu``,
-  ``--disable-dev-shm-usage`` …) and ``no_viewport=True``: the window
-  used to open half-drawn at a fixed 1280x720 and lag on Linux.
+* Launch flags (``--start-maximized``, ``--disable-dev-shm-usage``,
+  ``--no-sandbox`` …) and ``no_viewport=True``: the window used to open
+  half-drawn at a fixed 1280x720 and lag/freeze on Linux. NOTE the GPU
+  flag was REMOVED: ``--disable-gpu`` forces CPU software rendering,
+  which was the actual cause of the laggy, half-redrawn window on
+  Linux/Chrome — the GPU path is left enabled now.
 * ``context.close()`` AND ``browser.close()`` now run in a ``finally``
   on EVERY exit path (success, not-eligible, cancel, timeout, error) —
   before, only the success path closed the context and the Chrome
-  window/process stayed open after the submit.
+  window/process stayed open after the submit. A cancelled run ALSO
+  exits for real now: applyer used to swallow the cancellation
+  exception and pause again, so the browser was never closed.
 * After the Apply click the form often opens in a NEW tab
   (``target="_blank"``). The flow used to keep scraping the original
   job-listing page, so the first application page never filled.
@@ -58,6 +63,7 @@ from app.services.session_store import (
 )
 from app.automation.job_details import jd_scrap, jd_parse, check_eligibility
 from app.automation.application import click_apply_button, run_application_flow
+from app.automation.application.exceptions import ApplicationCancelled
 
 
 logger = get_logger()
@@ -65,26 +71,25 @@ logger = get_logger()
 
 # Chrome flags for a stable, responsive automation window:
 #   --start-maximized                    window opens full-size
-#   --disable-gpu                        software rendering glitches
-#                                        (half-drawn window) go away
-#   --disable-dev-shm-usage              /dev/shm limits in containers
+#   --disable-dev-shm-usage             /dev/shm limits in containers
 #                                        made pages lag/freeze
+#   --no-sandbox                        mandatory in many containers/
+#                                        CI sandboxes, else Chrome
+#                                        renders blank/frozen
 #   --no-first-run / --no-default-…      no first-run dialogs over the form
 #   --disable-background-networking / --disable-sync
 #                                        fewer competing requests → snappier
+#   NOTE: no --disable-gpu — it forces software rendering and was the
+#   real cause of the "laggy / half-drawn" window.
 _BROWSER_LAUNCH_ARGS = [
     "--start-maximized",
-    "--disable-gpu",
     "--disable-dev-shm-usage",
+    "--no-sandbox",
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-background-networking",
     "--disable-sync",
 ]
-
-
-class ApplicationCancelled(Exception):
-    """Raised when a run is cancelled or its manual-action wait times out."""
 
 
 def _make_interact_cb(session_id: str):
@@ -139,13 +144,21 @@ def _switch_to_application_page(context, page, logger):
     if not others:
         return page  # same-tab navigation (or overlay) — keep the page
 
-    # Prefer the newest non-blank tab; ad/blank pop-ups are skipped.
+    # Pick the NEWEST tab that is a real page (not about:blank and not a
+    # still-blank pre-navigation popup). Iterating newest-first with a
+    # small settle wait per candidate makes slow portals work too.
     new_page = None
     for candidate in reversed(others):
-        url = candidate.url or ""
+        try:
+            candidate.wait_for_load_state(
+                "domcontentloaded", timeout=8000)
+        except Exception:  # noqa: BLE001 — slow portal, continue anyway
+            pass
+        url = (candidate.url or "").strip()
         if url and not url.startswith("about:"):
             new_page = candidate
             break
+
     if new_page is None:
         return page
 
@@ -313,7 +326,11 @@ def run_job_application(url: str, session_id: str | None = None,
                             "window, then press Resume."
                         )
 
-                # The form may open in a new tab — follow it.
+                # The form may open in a new tab — follow it. Remember
+                # the LISTING page so the application flow never
+                # "follows" back onto it (that was why the first
+                # application page never got filled).
+                listing_page = page
                 page = _switch_to_application_page(context, page, logger)
 
                 # The resume PDF (user's stored BYTEA version when user_id is
@@ -335,6 +352,7 @@ def run_job_application(url: str, session_id: str | None = None,
                     interact_cb=interact_cb,
                     model=OLLAMA_MODEL,
                     context=context,
+                    listing_page=listing_page,
                 )
                 summary["final_review"] = True
                 logger.info("Application flow finished at the Submit step.")

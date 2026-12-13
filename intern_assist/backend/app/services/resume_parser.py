@@ -92,19 +92,91 @@ def _rebalance_sections(resume: dict) -> dict:
 
     Rows are only MOVED, never invented or dropped; ambiguous rows
     stay where the model put them.
+
+    NEW — two holes that kept PROJECTS inside EXPERIENCE are closed:
+      1. A project row the model emitted WITHOUT a technologies key
+         (it omits the key instead of sending []) never matched
+         _looks_like_project, so it stayed in experience. Such a row
+         is now recognized by its content: no employer, but a name /
+         description that clearly reads as a build ("built",
+         "developed", "created", …).
+      2. An experience row whose "company" is actually a TECHNOLOGY
+         (the model put "React" / "Python" in the company field) is a
+         project — the company value is rescued into technologies.
     """
     _TECH_HINTS = ("tech", "stack", "tool", "language", "framework")
+
+    # Verbs that mark a row as a BUILD (project), not an employment.
+    _PROJECT_VERBS = (
+        "built", "developed", "created", "designed", "implemented",
+        "made", "developing", "building", "project", "prototype",
+        "deployed", "coded", "programmed", "engineered",
+    )
+
+    # Bare stack words — a single-token "company" that is one of these
+    # is not an employer, the model put the project's stack there.
+    _STACK_WORDS = {
+        "react", "node", "nodejs", "python", "django", "flask",
+        "java", "javascript", "typescript", "angular", "vue",
+        "nextjs", "ml", "ai", "dl", "nlp", "sql", "mongodb",
+        "html", "css", "flutter", "android", "kotlin", "swift",
+        "aws", "gcp", "azure", "docker", "kubernetes", "git",
+        "c", "c++", "c#", "r", "go", "rust", "php", "laravel",
+    }
 
     def _text(val) -> str:
         return str(val or "").strip().lower()
 
-    def _looks_like_project(row: dict) -> bool:
-        # technologies / tech_stack / tech …
+    def _tech_value(row: dict) -> list:
+        """The row's technologies-ish value under any known key."""
+        for key in ("technologies", "tech_stack", "tech", "tools",
+                    "technology"):
+            val = row.get(key)
+            if isinstance(val, list) and val:
+                return [str(v).strip() for v in val if str(v).strip()]
+            if isinstance(val, str) and val.strip():
+                return [t.strip() for t in val.split(",") if t.strip()]
+        return []
+
+    def _has_tech_key(row: dict) -> bool:
         if any(k in row for k in ("technologies", "tech_stack", "tools")):
             return True
-        for key, val in row.items():
-            if any(h in _text(key) for h in _TECH_HINTS) and val:
-                return True
+        return any(
+            any(h in _text(key) for h in _TECH_HINTS) and val
+            for key, val in row.items()
+        )
+
+    def _is_project_text(row: dict) -> bool:
+        """A build-style row: its name/description uses build verbs or
+        the word 'project', and it has NO employer."""
+        haystack = " ".join(filter(None, (
+            _text(row.get("name") or row.get("project_name")
+                  or row.get("role") or row.get("title")),
+            _text(row.get("description") or row.get("summary")),
+        )))
+        if not haystack:
+            return False
+        return any(verb in haystack for verb in _PROJECT_VERBS)
+
+    def _company_is_tech(row: dict) -> bool:
+        """The 'company' value is really a technology name."""
+        techs = _tech_value(row)
+        company = _text(row.get("company") or row.get("employer")
+                        or row.get("organization") or row.get("organisation"))
+        if not company:
+            return False
+        if techs and company in [t.lower() for t in techs]:
+            return True
+        return len(company.split()) == 1 and company in _STACK_WORDS
+
+    def _looks_like_project(row: dict) -> bool:
+        # technologies / tech_stack / tech …
+        if _has_tech_key(row):
+            return True
+        # No tech key — a build-style description/name with no employer
+        # marks a project the model simply emitted without technologies.
+        if not _looks_like_experience(row) and _is_project_text(row):
+            return True
         return False
 
     def _looks_like_experience(row: dict) -> bool:
@@ -112,7 +184,13 @@ def _rebalance_sections(resume: dict) -> dict:
                         or row.get("organization") or row.get("organisation"))
         role = _text(row.get("role") or row.get("title")
                      or row.get("position") or row.get("job_title"))
-        return bool(company and role)
+        if not (company and role):
+            return False
+        # "company": "React" on a build-style row is a project, not a job.
+        if _company_is_tech(row) and (_has_tech_key(row)
+                                     or _is_project_text(row)):
+            return False
+        return True
 
     def _looks_like_education(row: dict) -> bool:
         institution = _text(row.get("institution") or row.get("school")
@@ -132,14 +210,23 @@ def _rebalance_sections(resume: dict) -> dict:
     kept_experience = []
     for row in experience:
         if not _looks_like_experience(row) and _looks_like_project(row):
-            # normalize onto the project keys
+            # normalize onto the project keys; rescue a tech-named
+            # "company" into technologies (original casing preserved)
+            techs = _tech_value(row)
+            if _company_is_tech(row):
+                company_raw = str(
+                    row.get("company") or row.get("employer")
+                    or row.get("organization") or ""
+                ).strip()
+                if company_raw and company_raw.lower() not in [
+                        t.lower() for t in techs]:
+                    techs.append(company_raw)
             projects.append({
                 "name": row.get("name") or row.get("role") or row.get("title")
                         or row.get("project_name") or "",
                 "description": row.get("description") or row.get("summary")
                                 or "",
-                "technologies": row.get("technologies")
-                if isinstance(row.get("technologies"), list) else [],
+                "technologies": techs,
             })
         else:
             kept_experience.append(row)

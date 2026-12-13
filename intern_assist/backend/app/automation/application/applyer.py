@@ -15,6 +15,7 @@ from app.automation.application.app_parser import app_parse
 from app.automation.application.rule_mapper import rule_map
 from app.automation.application.ai_mapper import ai_map
 from app.automation.application.filler import fill
+from app.automation.application.exceptions import ApplicationCancelled
 from app.automation.application.app_utility import (
     click_next_button,
     merge,
@@ -24,9 +25,15 @@ from app.automation.application.app_utility import (
 
 def run_application_flow(page, resume_data, candidate_profile, logger,
                          resume_path=None, max_pages=15,
-                         interact_cb=None, model=None, context=None):
+                         interact_cb=None, model=None, context=None,
+                         listing_page=None):
     def _pause(message):
         if interact_cb is not None:
+            # Raises ApplicationCancelled on cancel/timeout — a cancelled
+            # run must abort IMMEDIATELY so the runner's finally block
+            # closes the browser instead of pausing again on the next
+            # loop iteration (the old loop swallowed this and kept the
+            # Chrome window open forever on a cancelled run).
             interact_cb(message)
         else:
             input(message)
@@ -37,6 +44,18 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
 
     last_url = page.url
 
+    # The ORIGINAL job-listing page — the form NEVER lives here once it
+    # has moved to its own tab. When the caller (the runner, which just
+    # clicked Apply and followed the new tab) passes the listing page
+    # explicitly, use that. The fallback ``page`` is only correct when
+    # the flow STARTS on the listing page (CLI/legacy path) — the
+    # previous behaviour assumed exactly that and, on the API path where
+    # the flow already starts ON the form tab, it marked the FORM tab as
+    # the listing and then "followed" away to the real listing page: the
+    # first application page never got filled.
+    if listing_page is None:
+        listing_page = page
+
     def _current_form_page():
         """Follow the form when it moves to a NEW tab/window.
 
@@ -45,6 +64,13 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
         ORIGINAL page — after the first submit nothing was filled
         anymore. Always re-resolve which page holds the form and switch
         to it before scraping.
+
+        The old check was ``url != last_url`` — but right after the
+        Apply click ``last_url`` IS the listing page, and the form tab
+        under the cursor also differs from it, so on the FIRST page the
+        loop fell back to the listing page and the first application
+        page never got filled. Identify the form tab by identity with
+        the LISTING page (never fill there again), not by URL diffing.
         """
         if context is None:
             return page
@@ -54,15 +80,17 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
             return page
         if len(pages) < 2:
             return page
-        # The form page is the last non-blank tab that is NOT the
-        # original listing page.
+        # The form page is the newest non-blank tab that is NOT the
+        # original listing page (it stays open behind the form).
         for candidate in reversed(pages):
+            if candidate is listing_page:
+                continue
             url = (candidate.url or "").strip()
-            if url and url != last_url:
-                if candidate is not page:
-                    logger.info(
-                        "Form moved to another tab — following: %s", url)
-                return candidate
+            if not url or url.startswith("about:"):
+                continue
+            if candidate is not page:
+                logger.info("Form moved to another tab — following: %s", url)
+            return candidate
         return page
 
     for page_no in range(1, max_pages + 1):
@@ -181,6 +209,15 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
             last_url = page.url
 
         except KeyboardInterrupt:
+            # CLI abort (Ctrl+C) — surface as ApplicationCancelled so the
+            # runner treats it as a controlled stop and closes the
+            # browser instead of crashing out through the generic path.
+            raise ApplicationCancelled("Aborted by user (Ctrl+C).")
+        except ApplicationCancelled:
+            # Cancel/timeout from a manual pause — MUST propagate to the
+            # runner so the browser is closed. The old generic handler
+            # swallowed this exception, re-paused and effectively made a
+            # cancelled run un-cancellable (browser stayed open).
             raise
         except Exception as exc:
             logger.exception("Error on page %d: %s", page_no, exc)

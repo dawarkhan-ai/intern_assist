@@ -241,12 +241,66 @@ export function normalizeProfile(raw: Record<string, unknown> | null): Candidate
   return base
 }
 
+/** Verbs that mark a row as a BUILD (project), not an employment. */
+const PROJECT_VERBS =
+  /built|developed|created|designed|implemented|made|developing|building|project|prototype|deployed|coded|programmed|engineered/
+
+/** Bare stack words — a single-token "company" that is one of these is
+ * not an employer; the model put the project's stack there. */
+const STACK_WORDS = new Set([
+  'react', 'node', 'nodejs', 'python', 'django', 'flask', 'java',
+  'javascript', 'typescript', 'angular', 'vue', 'nextjs', 'ml', 'ai',
+  'dl', 'nlp', 'sql', 'mongodb', 'html', 'css', 'flutter', 'android',
+  'kotlin', 'swift', 'aws', 'gcp', 'azure', 'docker', 'kubernetes',
+  'git', 'c', 'c++', 'c#', 'r', 'go', 'rust', 'php', 'laravel',
+])
+
+/** The row's technologies-ish value under any known key. */
+function techValue(row: Record<string, unknown>): string[] {
+  for (const key of ['technologies', 'tech_stack', 'tech', 'tools', 'technology']) {
+    const val = row[key]
+    if (Array.isArray(val)) {
+      const techs = val.map((t) => String(t).trim()).filter(Boolean)
+      if (techs.length) return techs
+    } else if (typeof val === 'string' && val.trim()) {
+      const techs = val.split(',').map((t) => t.trim()).filter(Boolean)
+      if (techs.length) return techs
+    }
+  }
+  return []
+}
+
+/** True when the "company" value is really a technology name. */
+function companyIsTech(row: Record<string, unknown>): boolean {
+  const company = asText(row.company ?? row.employer ?? row.organization).toLowerCase()
+  if (!company) return false
+  const techs = techValue(row)
+  if (techs.length && techs.some((t) => t.toLowerCase() === company)) return true
+  return !company.includes(' ') && STACK_WORDS.has(company)
+}
+
+/** Build-style row: name/description uses build verbs and no employer. */
+function isProjectText(row: Record<string, unknown>): boolean {
+  const haystack = [
+    asText(row.name ?? row.project_name ?? row.role ?? row.title),
+    asText(row.description ?? row.summary),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+  if (!haystack) return false
+  return PROJECT_VERBS.test(haystack)
+}
+
 /** True when the row carries real technologies / a tech-stack key. */
 function looksLikeProject(row: Record<string, unknown>): boolean {
   if ('technologies' in row || 'tech_stack' in row || 'tools' in row) return true
   for (const [key, val] of Object.entries(row)) {
     if (/tech|stack|tool|language|framework/.test(key) && val) return true
   }
+  // No tech key — a build-style description/name with no employer marks
+  // a project the model simply emitted without technologies.
+  if (!looksLikeExperience(row) && isProjectText(row)) return true
   return false
 }
 
@@ -254,7 +308,22 @@ function looksLikeProject(row: Record<string, unknown>): boolean {
 function looksLikeExperience(row: Record<string, unknown>): boolean {
   const company = asText(row.company ?? row.employer ?? row.organization)
   const role = asText(row.role ?? row.title ?? row.position ?? row.job_title)
-  return Boolean(company && role)
+  if (!company || !role) return false
+  // "company": "React" on a build-style row is a project, not a job.
+  if (companyIsTech(row) && (looksLikeProjectStrict(row) || isProjectText(row))) {
+    return false
+  }
+  return true
+}
+
+/** Tech-key-only project check (used by looksLikeExperience without
+ * recursing into looksLikeProject, which calls back into it). */
+function looksLikeProjectStrict(row: Record<string, unknown>): boolean {
+  if ('technologies' in row || 'tech_stack' in row || 'tools' in row) return true
+  for (const [key, val] of Object.entries(row)) {
+    if (/tech|stack|tool|language|framework/.test(key) && val) return true
+  }
+  return false
 }
 
 /**
@@ -275,10 +344,18 @@ export function rebalanceSections(
   for (const row of experience) {
     const raw = row as Record<string, unknown>
     if (!looksLikeExperience(raw) && looksLikeProject(raw)) {
+      // Rescue the technologies from any known tech key; a tech-named
+      // "company" (model put the stack in the employer field) too.
+      // Original casing is preserved for display.
+      const techs = techValue(raw)
+      const company = asText(raw.company ?? raw.employer ?? raw.organization)
+      if (company && companyIsTech(raw) && !techs.some((t) => t.toLowerCase() === company.toLowerCase())) {
+        techs.push(company)
+      }
       prj.push({
         name: asText(raw.name ?? raw.role ?? raw.title ?? raw.project_name),
         description: asText(raw.description ?? raw.summary),
-        technologies: normalizeTechnologies(raw.technologies),
+        technologies: techs,
       })
     } else {
       exp.push(row)
