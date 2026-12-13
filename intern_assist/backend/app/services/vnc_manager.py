@@ -166,6 +166,15 @@ class VncManager:
     def is_active(self, session_id: str) -> bool:
         return self.get(session_id) is not None
 
+    def missing_vnc_binaries(self) -> list[str]:
+        """The VNC binaries missing on this host (empty = all installed).
+
+        Instance method on purpose: the runner and the browser router both
+        call ``vnc_manager.missing_vnc_binaries()`` — the module-level
+        helper of the same name is kept for standalone use.
+        """
+        return missing_vnc_binaries()
+
     # -----------------------------------------------------------
     # Lifecycle (runner side)
     # -----------------------------------------------------------
