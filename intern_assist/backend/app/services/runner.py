@@ -226,12 +226,41 @@ def run_job_application(url: str, session_id: str | None = None,
                                  f":{vnc_handle.display} "
                                  f"({vnc_handle.width}x{vnc_handle.height})."),
                     )
+                else:
+                    # The share failed to come up — say WHY in the
+                    # progress log (missing binaries / no free display)
+                    # instead of the live view silently never appearing.
+                    missing = vnc_manager.missing_vnc_binaries()
+                    if missing:
+                        store.update_session(
+                            session_id,
+                            message=("Live browser view unavailable — "
+                                     f"missing on the server: "
+                                     f"{', '.join(missing)}. Install "
+                                     "xvfb + x11vnc to enable it; the run "
+                                     "continues with a local browser "
+                                     "window."),
+                        )
+                    else:
+                        store.update_session(
+                            session_id,
+                            message=("Live browser view unavailable — "
+                                     "no free X display on the server. "
+                                     "The run continues with a local "
+                                     "browser window."),
+                        )
             # Chrome must "see" the virtual display: the env is copied
             # (NOT inherited os.environ mutation) per launch.
             launch_env = None
             if vnc_handle is not None:
                 launch_env = {**os.environ,
                               "DISPLAY": f":{vnc_handle.display}"}
+            # A headless Chrome (chrome-headless-shell) never opens a real
+            # X window — the VNC stream would show an empty black screen
+            # while the automation happily fills forms. Whenever the VNC
+            # share is up the browser MUST be headed, whatever
+            # HEADLESS_BROWSER says.
+            headed = HEADLESS_BROWSER is False or vnc_handle is not None
             try:
                 # 1. Setup — visible Chrome window: the user has to complete
                 #    manual fields and click the final Submit themselves.
@@ -243,14 +272,14 @@ def run_job_application(url: str, session_id: str | None = None,
                 try:
                     browser = p.chromium.launch(
                         channel="chrome",
-                        headless=HEADLESS_BROWSER,
+                        headless=headed is False,
                         args=_BROWSER_LAUNCH_ARGS,
                         env=launch_env,
                     )
                     logger.info("Browser: Google Chrome.")
                 except Exception:
                     browser = p.chromium.launch(
-                        headless=HEADLESS_BROWSER,
+                        headless=headed is False,
                         args=_BROWSER_LAUNCH_ARGS,
                         env=launch_env,
                     )
@@ -260,6 +289,8 @@ def run_job_application(url: str, session_id: str | None = None,
                 # no_viewport → the page renders in the real (maximized)
                 # window. The old default 1280x720 viewport made the
                 # browser look "half open" next to a maximized window.
+                # (On a VNC display no_viewport would size the window to
+                # the whole virtual screen — fine, that is what we want.)
                 context = browser.new_context(no_viewport=True)
                 page = context.new_page()
                 # domcontentloaded instead of the default 'load': heavy

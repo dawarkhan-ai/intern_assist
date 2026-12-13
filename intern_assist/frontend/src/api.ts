@@ -39,13 +39,25 @@ export class ApiError extends Error {
 /** Module-level bearer token (set by the auth context). */
 let authToken: string | null = null
 
+/** Where the auth context mirrors the token so a reload keeps it. */
+const TOKEN_KEY = 'intern-assist:token'
+
 export function setAuthToken(token: string | null) {
   authToken = token
 }
 
-/** NEW — read the current bearer token (the VNC WebSocket URL needs it). */
+/** NEW — read the current bearer token (the VNC WebSocket URL needs it).
+ *  Falls back to localStorage so a request firing on page-load — before
+ *  the auth context's effect has called setAuthToken — still carries the
+ *  token (without this the first run-poll raced the auth bootstrap and
+ *  got a 401 "Not authenticated" that never retried). */
 export function getAuthToken(): string | null {
-  return authToken
+  if (authToken) return authToken
+  try {
+    return localStorage.getItem(TOKEN_KEY)
+  } catch {
+    return null
+  }
 }
 
 type ExtraOptions = RequestInit & { raw?: boolean }
@@ -57,8 +69,12 @@ async function request<T>(path: string, options: ExtraOptions = {}): Promise<T> 
   if (!headers.has('Content-Type') && !(fetchOptions.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')
   }
-  if (authToken) {
-    headers.set('Authorization', `Bearer ${authToken}`)
+  // getAuthToken() (not the bare module var): it falls back to the
+  // localStorage mirror so the first request after a reload is already
+  // authenticated.
+  const token = getAuthToken()
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`)
   }
 
   let response: Response

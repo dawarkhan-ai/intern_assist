@@ -55,11 +55,20 @@ export default function BrowserView({ run }: BrowserViewProps) {
     const ws = browserStreamUrl(run.id) // ws://host/applications/{id}/browser/ws[?token=…]
     const parsed = new URL(ws)
     const host = parsed.host // hostname:port of the backend
-    const path = parsed.pathname + parsed.search
+    // BUGFIX: noVNC's ui.js builds the socket URL as
+    // new URL("./" + path, base) — a path WITH a leading slash makes the
+    // result protocol-relative ("//applications/…"), the host becomes
+    // "applications" and the WebSocket hits a garbage path (403 →
+    // "Failed to connect to server"). Strip the leading slash.
+    const path = parsed.pathname.replace(/^\//, '') + parsed.search
     const params = new URLSearchParams({
       autoconnect: 'true',
       resize: 'scale',
       host,
+      // noVNC reconnects automatically when the socket drops (e.g. a
+      // paused run's VNC restarting); keep retries on with a short delay.
+      reconnect: 'true',
+      reconnect_delay: '2000',
       // noVNC connects over wss:// when the page is https — pass the
       // scheme decision via its 'ssl' param relative to the backend URL.
       ssl: String(API_URL.startsWith('https')),
@@ -68,11 +77,27 @@ export default function BrowserView({ run }: BrowserViewProps) {
     return `${API_URL}/novnc/vnc.html?${params.toString()}`
   }, [run.id])
 
-  // Nothing to show when the feature is off or no stream exists.
-  if (statusQuery.isError || info === undefined) {
-    return null
-  }
+  // Loading (query in flight) or disabled feature: nothing to render yet.
+  if (info === undefined) return null
   if (!info.enabled) return null
+
+  // Transient polling error (backend restarting, network blip) while the
+  // run is alive: keep the panel visible with a connecting hint instead
+  // of silently hiding it (the user otherwise thinks the share died).
+  if (statusQuery.isError && !isTerminal(run.status)) {
+    return (
+      <section className="card browser-card browser-unavailable">
+        <div className="browser-head">
+          <h2>Live browser</h2>
+          <span className="badge badge-running">reconnecting…</span>
+        </div>
+        <p className="dim">
+          Checking the live browser stream — the backend is briefly
+          unreachable. It retries automatically every few seconds.
+        </p>
+      </section>
+    )
+  }
   if (!info.available) {
     // Only surface the "why" while the run is still alive — once it is
     // terminal the run cards already explain the outcome.

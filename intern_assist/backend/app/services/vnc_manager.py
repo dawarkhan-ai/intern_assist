@@ -86,20 +86,28 @@ class _VncProcess:
 def vnc_available() -> bool:
     """True when both external binaries needed for remote browser control
     exist on this host. Cached — a missing binary is not a transient state."""
+    return not missing_vnc_binaries()
+
+
+def missing_vnc_binaries() -> list[str]:
+    """The VNC-related binaries missing on this host (empty when all are
+    installed). The runner turns this into a progress-log event so the
+    frontend's progress log explains WHY the live browser share is off
+    instead of silently missing."""
     global _availability_cached
     if _availability_cached is None:
-        missing = [b for b in ("Xvfb", "x11vnc") if not shutil.which(b)]
-        if missing:
+        _availability_cached = [b for b in ("Xvfb", "x11vnc")
+                                if not shutil.which(b)]
+        if _availability_cached:
             logger.warning(
                 "Remote browser control unavailable — missing binaries: %s. "
                 "Falling back to the local Chrome window behaviour.",
-                ", ".join(missing),
+                ", ".join(_availability_cached),
             )
-        _availability_cached = not missing
-    return _availability_cached
+    return list(_availability_cached)
 
 
-_availability_cached: bool | None = None
+_availability_cached: list[str] | None = None
 
 
 def _display_socket(display: int) -> str:

@@ -75,6 +75,18 @@ def browser_status(session_id: str,
     session = _require_live_session(session_id, user)
     handle = vnc_manager.get(session_id)
     active = handle is not None
+    if active:
+        reason = None
+    elif vnc_manager.missing_vnc_binaries():
+        reason = ("No live VNC stream for this session — the server is "
+                  "missing binaries: "
+                  + ", ".join(vnc_manager.missing_vnc_binaries())
+                  + ". Install xvfb + x11vnc to enable the live view; "
+                  "the run itself continues normally.")
+    else:
+        reason = ("No live VNC stream for this session — it is either "
+                  "finished, or the stream was not available on the "
+                  "server when the run started.")
     return {
         "session_id": session_id,
         "status": session["status"],
@@ -84,10 +96,7 @@ def browser_status(session_id: str,
         "width": handle.width if handle else None,
         "height": handle.height if handle else None,
         "enabled": REMOTE_BROWSER_CONTROL,
-        "reason": (None if active else
-                   "No live VNC stream for this session — it is either "
-                   "finished, or remote browser control was unavailable "
-                   "on the server."),
+        "reason": reason,
     }
 
 
