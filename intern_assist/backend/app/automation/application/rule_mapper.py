@@ -1,6 +1,5 @@
 import json
 import app.automation.application.app_utility as app_ut
-import re
 
 
 def rule_map(fields, resume, candidate_profile):
@@ -56,6 +55,34 @@ def rule_map(fields, resume, candidate_profile):
         ) is None:
             resume_data_flat["full_name"] = full_name
 
+    # REVERSE SYNTHESIS — the profile stores full_name (the frontend
+    # form's exact shape) but most application pages ask First name /
+    # Last name separately. Without the split those fields stayed
+    # unmatched even though the data was accurate.
+    if not first_name or not last_name:
+
+        full_name = app_ut.get_source_value(
+            candidate_data, app_ut.FIELD_ALIASES["name"]
+        ) or app_ut.get_source_value(
+            resume_data_flat, app_ut.FIELD_ALIASES["name"]
+        )
+
+        if full_name:
+
+            syn_first, syn_last = app_ut.split_full_name(full_name)
+
+            for target in (candidate_data, resume_data_flat):
+
+                if syn_first and not app_ut.get_source_value(
+                    target, app_ut.FIELD_ALIASES["first_name"]
+                ):
+                    target["first_name"] = syn_first
+
+                if syn_last and not app_ut.get_source_value(
+                    target, app_ut.FIELD_ALIASES["last_name"]
+                ):
+                    target["last_name"] = syn_last
+
     mapped_fields = []
     unmatched_fields = []
     manual_required_fields = []
@@ -108,6 +135,11 @@ def rule_map(fields, resume, candidate_profile):
             if aliases not in alias_lists:
                 alias_lists.append(aliases)
 
+        # Specific groups before the generic "name" group — a form
+        # input named name="name" must not make a "First Name" label
+        # resolve to the FULL name.
+        alias_lists = app_ut.order_alias_lists(alias_lists)
+
         # Prefixed labels ("Please indicate your nationality",
         # "Your current location") never equal a canonical alias key
         # exactly, so the profile value stayed unused. Add conservative
@@ -153,7 +185,12 @@ def rule_map(fields, resume, candidate_profile):
             # options for selects), map it instead of forcing manual.
             _backed = None
             _backed_source = None
-            for _key in candidate_keys:
+            _backed_keys = list(candidate_keys) + [
+                _k for _k in app_ut.find_embedded_alias_keys(
+                    label, field_name, field_id
+                ) if _k not in candidate_keys
+            ]
+            for _key in _backed_keys:
                 if _key not in app_ut.PROFILE_BACKED_KEYS:
                     continue
                 _aliases = app_ut.FIELD_ALIASES.get(_key) or [_key]
@@ -166,9 +203,13 @@ def rule_map(fields, resume, candidate_profile):
                     _backed, _backed_source = _v, "resume"
                     break
 
-            if (
-                _backed is not None
-                and (
+            _textish = field_type in (
+                "input", "text", "number", "tel", "email", "url",
+                "textarea", "date",
+            ) or not field_type
+
+            if _backed is not None and (
+                (
                     field_type in app_ut._SELECT_TYPES
                     or app_ut._is_checkbox_type(field_type)
                 )
@@ -182,7 +223,16 @@ def rule_map(fields, resume, candidate_profile):
                 else:
                     _backed = _opt.get("label") or _opt.get("text")
 
+            elif _backed is not None and not _textish:
+                # Choice-like widget without scrapeable options — the
+                # value cannot be applied blindly; keep it manual.
+                _backed = None
+
             if _backed is not None:
+                # A text input cannot render a raw boolean — "True"
+                # would be typed into the form.
+                if isinstance(_backed, bool):
+                    _backed = "Yes" if _backed else "No"
                 value = _backed
                 value_source = _backed_source
             else:
@@ -232,10 +282,9 @@ def rule_map(fields, resume, candidate_profile):
                     if phone_val is not None:
                         cc_source = "resume"
 
-                prefix_match = re.match(
-                    r"^\s*(\+\d{1,4})",
-                    str(phone_val or "")
-                )
+                _cc, _number = app_ut.split_phone_parts(phone_val)
+
+                prefix_match = _cc  # e.g. "+91" — None when no code present
 
                 if prefix_match:
 
@@ -243,7 +292,7 @@ def rule_map(fields, resume, candidate_profile):
 
                     opt = app_ut.match_option(
                         options,
-                        prefix_match.group(1)
+                        prefix_match
                     )
 
                     if opt is not None:
@@ -251,7 +300,7 @@ def rule_map(fields, resume, candidate_profile):
                         value = (
                             opt.get("value")
                             if opt.get("value") not in (None, "")
-                            else prefix_match.group(1)
+                            else prefix_match
                         )
 
                         value_source = cc_source
@@ -260,7 +309,7 @@ def rule_map(fields, resume, candidate_profile):
                     elif not options:
                         # F6: no options -> plain text input; the prefix
                         # itself is the correct value
-                        value = prefix_match.group(1)
+                        value = prefix_match
                         value_source = cc_source
                         handled = True
 

@@ -141,8 +141,10 @@ export default function MyDataPanel() {
 
   const autoFillFromResume = () => {
     if (!parsed?.resume) return
-    setProfileDraft(profileFromResume(parsed.resume))
-    setProfileMsg('Form auto-filled from your parsed resume — review and press Save.')
+    // Merge over the stored profile — empty parsed fields must not
+    // wipe values the user already saved (and the reusable answers).
+    setProfileDraft(profileFromResume(parsed.resume, storedProfile))
+    setProfileMsg('Form merged from your parsed resume — review and press Save.')
   }
 
   const downloadPdf = async () => {

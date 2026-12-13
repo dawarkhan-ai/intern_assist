@@ -13,6 +13,10 @@ __all__ = [
     "clean_value",
     "flatten_data",
     "get_source_value",
+    "split_full_name",
+    "split_phone_parts",
+    "find_embedded_alias_keys",
+    "order_alias_lists",
     "click_apply_button",
     "pick_visible_button",
     "click_next_button",
@@ -253,7 +257,7 @@ def requires_manual_answer(field):
 # ==========================================
 
 FIELD_ALIASES = {
-    "name": ["name", "full_name", "fullname", "candidate_name"],
+    "name": ["full_name", "fullname", "candidate_name", "name"],
     "first_name": ["first_name", "firstname", "given_name", "fname"],
     "last_name": ["last_name", "lastname", "family_name", "surname", "lname"],
     "email": ["email", "email_address", "primary_email"],
@@ -268,7 +272,9 @@ FIELD_ALIASES = {
     "years_of_experience": ["years_of_experience", "total_experience", "experience_years"],
     "salary_expectation": ["salary_expectation", "expected_salary", "salary"],
     "relocate": ["relocate", "willing_to_relocate", "open_to_relocation"],
-    "education": ["education", "university", "school", "degree"],
+    "education": ["education"],
+    "institution": ["institution", "university", "school", "college"],
+    "degree": ["degree", "qualification"],
     "cover_letter": ["cover_letter", "coverletter"],
     "notice_period": ["notice_period", "available_from", "availability"],
     "gender": ["gender"],
@@ -297,34 +303,49 @@ def canonical(value):
     synonyms = {
         "first_name": "first_name",
         "firstname": "first_name",
+        "given_name": "first_name",
+        "forename": "first_name",
         "last_name": "last_name",
         "lastname": "last_name",
         "surname": "last_name",
+        "family_name": "last_name",
         "full_name": "name",
         "fullname": "name",
         "candidate_name": "name",
         "your_name": "name",
+        "applicant_name": "name",
         "email": "email",
         "email_address": "email",
+        "emailaddress": "email",
+        "email_id": "email",
+        "emailid": "email",
         "e_mail": "email",
+        "mail": "email",
         "phone": "phone",
         "phone_number": "phone",
         "mobile": "phone",
         "mobile_number": "phone",
+        "mobile_no": "phone",
+        "phone_no": "phone",
         "telephone": "phone",
         "contact_number": "phone",
+        "contact_no": "phone",
         "phone_country_code": "phone_country_code",
         "country_code": "phone_country_code",
-        "country": "country",
+        "country": "nationality",
+        "nationality": "nationality",
+        "citizenship": "nationality",
         "city": "location",
         "current_city": "location",
         "location": "location",
+        "current_location": "location",
         "address": "location",
         "linkedin_profile": "linkedin",
         "linkedin_url": "linkedin",
         "linkedin": "linkedin",
         "github_profile": "github",
         "github_url": "github",
+        "github": "github",
         "website": "portfolio",
         "portfolio": "portfolio",
         "personal_website": "portfolio",
@@ -344,6 +365,23 @@ def canonical(value):
         "relocation": "relocate",
         "years_of_experience": "years_of_experience",
         "total_years_of_experience": "years_of_experience",
+        "university": "institution",
+        "university_name": "institution",
+        "college": "institution",
+        "college_name": "institution",
+        "institution": "institution",
+        "institution_name": "institution",
+        "school": "institution",
+        "degree": "degree",
+        "highest_degree": "degree",
+        "qualification": "degree",
+        "dob": "dob",
+        "date_of_birth": "dob",
+        "birthday": "dob",
+        "postal_code": "postal_code",
+        "pincode": "postal_code",
+        "zip_code": "postal_code",
+        "zipcode": "postal_code",
     }
     return synonyms.get(s, s)
 
@@ -368,33 +406,161 @@ PROFILE_BACKED_KEYS = {
 _SAFE_SINGLE_TOKEN_ALIASES = {
     "location", "portfolio", "github", "linkedin", "email",
     "phone", "dob", "nationality", "education", "gender",
+    "institution", "university", "college", "degree",
 }
 
 
 def find_embedded_alias_keys(label, name=None, field_id=None):
     """FIELD_ALIASES keys that appear as whole-word token subsequences
-    inside a longer label/name/id."""
+    inside a longer label/name/id.
+
+    Two sources of phrases are scanned:
+      - FIELD_ALIASES keys ("first_name", "phone_country_code", …)
+      - alias VALUES with two or more tokens ("full_name",
+        "email_address", "date_of_birth", "years_of_experience", …) —
+        so labels like "What is your full name?" or "Given name as per
+        marksheet" resolve even though the key itself never appears.
+    Single-token phrases still only come from the safe set (generic
+    words like "name" or "title" would over-match otherwise).
+    """
     text = _alias_norm(" ".join(
         str(x) for x in (label, name, field_id) if x
     ))
     tokens = text.split()
     if not tokens:
         return []
+
+    # (key, phrase_tokens) pairs — key once per distinct phrase found.
+    phrases = []
+    for key, aliases in FIELD_ALIASES.items():
+        phrases.append((key, key.split("_")))
+        for alias in aliases:
+            phrases.append((key, alias.split("_")))
+
     out = []
-    for key in FIELD_ALIASES:
-        ktokens = key.split("_")
-        if len(ktokens) >= 2:
-            allowed = True
-        else:
-            allowed = ktokens[0] in _SAFE_SINGLE_TOKEN_ALIASES
+    for key, phrase in phrases:
+        allowed = len(phrase) >= 2 or phrase[0] in _SAFE_SINGLE_TOKEN_ALIASES
         if not allowed:
             continue
-        n = len(ktokens)
+        n = len(phrase)
         for i in range(len(tokens) - n + 1):
-            if tokens[i:i + n] == ktokens:
-                out.append(key)
+            if tokens[i:i + n] == phrase:
+                if key not in out:
+                    out.append(key)
                 break
     return out
+
+
+# Alias-list priority: a specific group ("first_name") must be tried
+# BEFORE the generic "name" group, otherwise a form input named
+# name="name" makes a "First Name" label resolve to the FULL name.
+def order_alias_lists(alias_lists):
+    """Sort alias lists so specific groups come first and the generic
+    'name' group last (stable for everything else)."""
+    def _rank(aliases):
+        # the name group is the one that contains the bare "name" alias
+        return 1 if aliases and "name" in aliases else 0
+    return sorted(alias_lists, key=_rank)
+
+
+def split_full_name(full_name):
+    """Split a full name into (first, last) — everything after the
+    first token belongs to the last name ("Aarav Kumar Sharma" →
+    "Aarav", "Kumar Sharma"). Returns (None, None) when unusable."""
+    if not full_name or not isinstance(full_name, str):
+        return None, None
+    parts = full_name.strip().split()
+    if not parts or len(parts) < 2:
+        return None, None
+    return parts[0], " ".join(parts[1:])
+
+
+# Country codes seen in practice. Matched LONGEST first, so the sort
+# below (not the literal order) is what matters.
+_KNOWN_COUNTRY_CODES = (
+    "+1", "+7", "+20", "+27", "+30", "+31", "+32", "+33", "+34",
+    "+36", "+39", "+40", "+41", "+43", "+44", "+45", "+46", "+47",
+    "+48", "+49", "+51", "+52", "+53", "+54", "+55", "+56", "+57",
+    "+58", "+60", "+61", "+62", "+63", "+64", "+65", "+66", "+81",
+    "+82", "+84", "+86", "+90", "+91", "+92", "+93", "+94", "+95",
+    "+98", "+211", "+212", "+213", "+216", "+218", "+220", "+221",
+    "+222", "+223", "+224", "+225", "+226", "+227", "+228", "+229",
+    "+230", "+231", "+232", "+233", "+234", "+235", "+236", "+237",
+    "+238", "+239", "+240", "+241", "+242", "+243", "+244", "+245",
+    "+248", "+249", "+250", "+251", "+252", "+253", "+254", "+255",
+    "+256", "+257", "+258", "+260", "+261", "+262", "+263", "+264",
+    "+265", "+266", "+267", "+268", "+269", "+290", "+291", "+297",
+    "+298", "+299", "+350", "+351", "+352", "+353", "+354", "+355",
+    "+356", "+357", "+358", "+359", "+370", "+371", "+372", "+373",
+    "+374", "+375", "+376", "+377", "+378", "+380", "+381", "+382",
+    "+383", "+385", "+386", "+387", "+389", "+420", "+421", "+423",
+    "+500", "+501", "+502", "+503", "+504", "+505", "+506", "+507",
+    "+508", "+509", "+590", "+591", "+592", "+593", "+594", "+595",
+    "+596", "+597", "+598", "+599", "+670", "+672", "+673", "+674",
+    "+675", "+676", "+677", "+678", "+679", "+680", "+681", "+682",
+    "+683", "+685", "+686", "+687", "+688", "+689", "+690", "+691",
+    "+692", "+850", "+852", "+853", "+855", "+856", "+870", "+880",
+    "+886", "+960", "+961", "+962", "+963", "+964", "+965", "+966",
+    "+967", "+968", "+970", "+971", "+972", "+973", "+974", "+975",
+    "+976", "+977", "+992", "+993", "+994", "+995", "+996", "+998",
+)
+
+# Longest codes first — "+212" (Morocco) must win over "+2"… and the
+# NANP sub-codes over bare "+1".
+_KNOWN_COUNTRY_CODES_SORTED = sorted(
+    _KNOWN_COUNTRY_CODES, key=len, reverse=True
+)
+
+
+def split_phone_parts(value):
+    """Split a raw phone string into (country_code, national_number).
+
+    Handles the formats candidates actually store:
+      "+91 98765 43210"  → ("+91", "9876543210")
+      "+91-9876543210"   → ("+91", "9876543210")
+      "+919876543210"    → ("+91", "9876543210")   (no separator)
+      "09876543210"      → (None, "9876543210")    (trunk prefix)
+      "9876543210"       → (None, "9876543210")
+    Returns (None, None) when the string holds no usable number.
+    """
+    if value is None:
+        return None, None
+
+    raw = str(value).strip()
+    if not raw:
+        return None, None
+
+    digits = re.sub(r"\D", "", raw)
+    if not digits or len(digits) < 7:
+        return None, None
+
+    # 1. Explicit "+<code>" + separator(s) before the number — the
+    #    separator makes the code boundary unambiguous.
+    match = re.match(r"^\s*\+(\d{1,4})[\s().-]+\d[\d\s().-]*$", raw)
+    if match:
+        return f"+{match.group(1)}", digits[len(match.group(1)):]
+
+    # 2. Leading "+" with no separator: match against known codes,
+    #    longest first, and keep the remainder as the number.
+    if raw.startswith("+"):
+        for code in _KNOWN_COUNTRY_CODES_SORTED:
+            code_digits = code[1:]
+            if digits.startswith(code_digits):
+                rest = digits[len(code_digits):]
+                if 7 <= len(rest) <= 14:
+                    return code, rest
+        # Unknown code — try 1–3 digit prefixes, remainder must stay sane.
+        for n in (1, 2, 3):
+            rest = digits[n:]
+            if 7 <= len(rest) <= 14:
+                return f"+{digits[:n]}", rest
+        return None, digits
+
+    # 3. No "+": a leading 0 trunk prefix is not part of the number.
+    if digits.startswith("0") and len(digits) >= 8:
+        digits = digits[1:]
+
+    return None, digits
 
 # ==========================================
 # 9. PROFILE / RESUME DATA HELPERS

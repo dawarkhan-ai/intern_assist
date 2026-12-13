@@ -44,18 +44,19 @@ def fill(page, mapped_output, resume_path=None, config=None):
             label = app_ut._norm(item.get("label"))
             value = field_value(item)
 
-            if value and "phone" in label and "country code" not in label:
+            if value and "phone" in label:
 
-                match = re.match(
-                    r"^\s*(\+\d{1,4})[\s().-]+(.*)$",
-                    str(value)
-                )
+                # Shared splitter — also handles separator-less
+                # ("+919876543210") and trunk-prefixed ("09876543210")
+                # numbers the old regex silently rejected. Labels that
+                # merely MENTION the country code ("Phone (include
+                # country code)") are fine here: a dedicated CC picker
+                # only holds "+91"-style values, which split_phone_parts
+                # rejects via its minimum-length guard.
+                cc, number = app_ut.split_phone_parts(value)
 
-                if match:
-                    return (
-                        match.group(1),
-                        re.sub(r"\D", "", match.group(2))
-                    )
+                if cc and number:
+                    return cc, number
 
         return None, None
 
