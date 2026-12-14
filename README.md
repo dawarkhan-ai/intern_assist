@@ -3,36 +3,18 @@
 ## 1. Project Structure
 
 ```text
-auto_job_apply/
+intern_assist/                 # Repository root
 │
-└── intern_assist/
-    ├── docker-compose.yml
-    │
-    ├── backend/
-    │   ├── Dockerfile
-    │   ├── .dockerignore
-    │   ├── .env.example
-    │   ├── requirements.txt
-    │   ├── alembic.ini
-    │   ├── alembic/
-    │   │   └── versions/
-    │   └── app/
-    │       ├── main.py
-    │       ├── schemas.py
-    │       ├── core/
-    │       ├── db/
-    │       ├── services/
-    │       ├── routers/
-    │       └── automation/
-    │
-    └── frontend/
-        ├── .env.example
-        ├── package.json
-        └── src/
-            ├── components/
-            ├── hooks/
-            ├── App.tsx
-            └── api.ts
+├── .gitignore
+├── README.md
+├── docker-compose.yml
+│
+├── backend/
+|    |--
+│
+└── frontend/
+    |---
+
 ```
 
 ## 2. Prerequisites
@@ -49,7 +31,7 @@ auto_job_apply/
 
 Open PowerShell as Administrator.
 
-Enable required Windows features:
+Enable the required Windows features:
 
 ```powershell
 dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart
@@ -151,11 +133,11 @@ The `groups` output should include `docker`.
 
 ## 5. Database Setup (PostgreSQL)
 
-Intern Assist requires PostgreSQL. There is no legacy or database-free mode.
+Intern Assist requires PostgreSQL. A valid database connection is mandatory for backend startup.
 
 ### Neon Cloud (Recommended)
 
-1. Create an account on [Neon](https://neon.tech).
+1. Create an account on Neon.
 2. Create a PostgreSQL project.
 3. Open **Dashboard → Connect → Connection string**.
 4. Copy the connection string.
@@ -166,14 +148,14 @@ Example:
 postgresql://USER:PASSWORD@HOST/neondb?sslmode=require
 ```
 
-
+Other PostgreSQL instances can also be used.
 
 ### Configure Backend Environment
 
-Navigate to `intern_assist`:
+Navigate to the repository root in Ubuntu:
 
 ```bash
-cd /mnt/c/Users/HP/Downloads/auto_job_apply/intern_assist
+cd /path/to/intern_assist
 ```
 
 Create the environment file:
@@ -191,29 +173,35 @@ JWT_SECRET_KEY=your_strong_secret_key
 
 Keep `.env` private. Never commit it to Git.
 
-**Important:** Neon requires SSL. Its connection string should include `sslmode=require`. The backend also handles this automatically.
+**Important:** Neon requires SSL. Its connection string should include `sslmode=require`. The backend also handles this automatically if it is missing.
 
 ### Database Schema Creation
 
-Two options are available.
+Two schema-management options are available.
 
 **Option A — Automatic (default)**
 
-With:
+Set:
 
 ```env
 DB_AUTO_CREATE=true
 ```
 
-The backend automatically creates the database tables during startup.
+The backend creates missing database tables during startup using SQLAlchemy.
 
-Recommended for a fresh database.
+This is suitable for a fresh database.
 
 **Option B — Alembic Migrations**
 
-For existing databases and future schema changes, use Alembic.
+Use Alembic to manage schema changes, especially when working with an existing database.
 
-Run migrations inside the backend container:
+First, start the backend container:
+
+```bash
+docker compose up -d --build
+```
+
+Run migrations:
 
 ```bash
 docker compose exec backend alembic upgrade head
@@ -225,7 +213,7 @@ Check migration history:
 docker compose exec backend alembic history
 ```
 
-After changing database models:
+After changing database models, generate and apply a migration:
 
 ```bash
 docker compose exec backend alembic revision --autogenerate -m "describe change"
@@ -235,11 +223,13 @@ docker compose exec backend alembic upgrade head
 
 Migration `0003` converts the older JSONB profile/resume storage into structured relational tables. Use migrations carefully when working with an existing database.
 
+> For an existing database, check its current schema and Alembic revision before applying migrations. Avoid mixing automatic schema creation and migration workflows without understanding the current database state.
+
 ## 6. Run the Backend
 
-Run commands from the `intern_assist` directory.
+Run all Docker Compose commands from the repository root (`intern_assist/`).
 
-First build and start:
+Build and start:
 
 ```bash
 docker compose up --build -d
@@ -257,13 +247,13 @@ Check container status:
 docker compose ps
 ```
 
-View logs:
+View backend logs:
 
 ```bash
 docker compose logs -f backend
 ```
 
-Stop:
+Stop containers:
 
 ```bash
 docker compose down
@@ -287,19 +277,21 @@ Check that the database status is:
 
 ## 7. Run the Frontend
 
-Open a separate Windows PowerShell terminal:
+Open a separate Windows PowerShell terminal.
+
+Navigate to the frontend directory:
 
 ```powershell
-cd C:\Users\HP\Downloads\auto_job_apply\intern_assist\frontend
+cd path\to\intern_assist\frontend
 ```
 
 Install dependencies (first time only):
 
 ```powershell
-npm install
+npm.cmd install
 ```
 
-Start Vite:
+Start the Vite development server:
 
 ```powershell
 npm.cmd run dev
@@ -328,6 +320,7 @@ Intern Assist uses structured PostgreSQL tables instead of storing the complete 
 | Education | `profile_educations` |
 | Experience | `profile_experiences` |
 | Projects | `profile_projects` |
+| Project technologies | `profile_project_technologies` |
 | Certifications | `profile_certifications` |
 | Saved application answers | `profile_answers` |
 | Parsed resume information | `resume_infos` and `resume_*` tables |
@@ -335,7 +328,7 @@ Intern Assist uses structured PostgreSQL tables instead of storing the complete 
 | AI eligibility results | `ai_evaluations` |
 | Application history | `application_history` |
 
-Important database behaviour:
+### Important Database Behaviour
 
 - Resume PDFs are stored in PostgreSQL.
 - Resume parsing extracts information into structured tables.
@@ -349,7 +342,8 @@ Important database behaviour:
 - Frontend runs natively on Windows.
 - Docker provides Xvfb, x11vnc and noVNC for remote browser control.
 - Windows `.venv` is not required inside Docker.
-- Docker Compose commands must run from `intern_assist/`.
-- If Ollama runs on Windows, verify that the backend container can reach it through `OLLAMA_HOST`.
+- Docker Compose commands must run from the repository root.
+- If Ollama runs on Windows, verify that the backend container can reach it through the configured `OLLAMA_HOST`.
+- `host.docker.internal` connectivity should be verified when using Docker Engine directly inside WSL2.
 - The Dockerfile's Playwright version must remain compatible with the Playwright base image.
 - Keep `DATABASE_URL`, `JWT_SECRET_KEY` and other secrets private.
