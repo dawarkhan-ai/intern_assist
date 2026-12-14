@@ -54,12 +54,16 @@ export default function BrowserView({ run }: BrowserViewProps) {
   const iframeSrc = useMemo(() => {
     const ws = browserStreamUrl(run.id) // ws://host/applications/{id}/browser/ws[?token=…]
     const parsed = new URL(ws)
-    const host = parsed.host // hostname:port of the backend
-    // BUGFIX: noVNC's ui.js builds the socket URL as
-    // new URL("./" + path, base) — a path WITH a leading slash makes the
-    // result protocol-relative ("//applications/…"), the host becomes
-    // "applications" and the WebSocket hits a garbage path (403 →
-    // "Failed to connect to server"). Strip the leading slash.
+    // FIX #2 (double port): noVNC's ui.js builds the socket URL itself as
+    //   'ws(s)://' + host + ':' + port + '/' + path
+    // so 'host' must be the HOSTNAME ONLY — a "localhost:8000" host made
+    // noVNC dial ws://localhost:8000:8000/… (it also appends the iframe's
+    // own location port when 'port' is missing) → "Failed to connect to
+    // server" even though x11vnc was perfectly up.
+    const host = parsed.hostname
+    const port = parsed.port // '' when the backend runs on 80/443
+    // FIX #1 (leading slash): noVNC joins '/' + path, so a path WITH a
+    // leading slash would produce '//' and break the URL. Strip it.
     const path = parsed.pathname.replace(/^\//, '') + parsed.search
     const params = new URLSearchParams({
       autoconnect: 'true',
@@ -69,11 +73,15 @@ export default function BrowserView({ run }: BrowserViewProps) {
       // paused run's VNC restarting); keep retries on with a short delay.
       reconnect: 'true',
       reconnect_delay: '2000',
-      // noVNC connects over wss:// when the page is https — pass the
-      // scheme decision via its 'ssl' param relative to the backend URL.
-      ssl: String(API_URL.startsWith('https')),
+      // NOTE: noVNC 1.x (the Ubuntu 'novnc' package) names this setting
+      // 'encrypt' — the old noVNC 0.x 'ssl' param is silently ignored.
+      // It decides ws:// vs wss:// and must match the backend scheme.
+      encrypt: String(API_URL.startsWith('https')),
       path,
     })
+    // Explicit port beats noVNC's fallback (the iframe's own location
+    // port); only omitted when the backend itself has none (80/443).
+    if (port) params.set('port', port)
     return `${API_URL}/novnc/vnc.html?${params.toString()}`
   }, [run.id])
 
