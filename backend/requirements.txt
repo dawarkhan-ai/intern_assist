@@ -5,7 +5,12 @@
 playwright==1.49.1
 ollama>=0.3.0
 fastapi>=0.110.0
-uvicorn>=0.29.0
+# [standard] is REQUIRED: it pulls in the 'websockets' library without
+# which uvicorn rejects every WebSocket upgrade with
+#   "Unsupported upgrade request" / "No supported WebSocket library
+#   detected" → HTTP 404 on /applications/{id}/browser/ws
+# and the frontend's live-browser (noVNC) stream can never connect.
+uvicorn[standard]>=0.29.0
 python-dotenv>=1.0.0
 pydantic>=2.6.0
 # --- NEW: Neon Cloud PostgreSQL (SQLAlchemy 2.0 + Psycopg 3 + Alembic) ---
@@ -21,8 +26,9 @@ python-multipart>=0.0.9
 PyMuPDF==1.24.0
 
 # --- NEW: Remote Browser Control ---
-# WebSocket bridge (VNC ⇄ browser) runs on the websockets library via
-# uvicorn's ASGI layer; no new Python dependency is strictly required.
+# WebSocket bridge (VNC ⇄ browser) needs uvicorn's WebSocket support —
+# provided by the 'websockets' lib that comes with uvicorn[standard]
+# above (plain uvicorn CANNOT serve the /browser/ws bridge).
 # System packages (not pip): xvfb x11vnc novnc — the backend/Dockerfile
 # image ships all three, which is the recommended way to enable the
 # live browser view (native Windows cannot run these X11 tools).
