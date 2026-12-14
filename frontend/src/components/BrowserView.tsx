@@ -48,41 +48,31 @@ export default function BrowserView({ run }: BrowserViewProps) {
 
   const info = statusQuery.data
 
-  // The iframe src: noVNC's vnc.html takes host/port/path/token params
-  // for an auto-connecting view. 'host' must be the BACKEND host (the
-  // WebSocket bridge lives there); token rides in the path query.
+  // The iframe src: the backend's OWN resilient viewer page
+  // (/novnc/bridge.html) — it drives noVNC's RFB core directly and
+  // retries every disconnect (noVNC 1.2's stock vnc.html gives up
+  // FOREVER after one unclean failure, leaving the permanent red
+  // "Failed to connect to server" screen even when the stream is back).
+  // 'host' must be the BACKEND host; the JWT rides inside the path.
   const iframeSrc = useMemo(() => {
     const ws = browserStreamUrl(run.id) // ws://host/applications/{id}/browser/ws[?token=…]
     const parsed = new URL(ws)
-    // FIX #2 (double port): noVNC's ui.js builds the socket URL itself as
-    //   'ws(s)://' + host + ':' + port + '/' + path
-    // so 'host' must be the HOSTNAME ONLY — a "localhost:8000" host made
-    // noVNC dial ws://localhost:8000:8000/… (it also appends the iframe's
-    // own location port when 'port' is missing) → "Failed to connect to
-    // server" even though x11vnc was perfectly up.
+    // 'host' must be the HOSTNAME ONLY — noVNC (and our bridge page)
+    // append the port themselves: "localhost:8000" as host produced the
+    // famous ws://localhost:8000:8000/… double-port failure.
     const host = parsed.hostname
     const port = parsed.port // '' when the backend runs on 80/443
-    // FIX #1 (leading slash): noVNC joins '/' + path, so a path WITH a
-    // leading slash would produce '//' and break the URL. Strip it.
+    // Path must come WITHOUT a leading slash (the viewer joins '/' + path).
     const path = parsed.pathname.replace(/^\//, '') + parsed.search
     const params = new URLSearchParams({
-      autoconnect: 'true',
       resize: 'scale',
       host,
-      // noVNC reconnects automatically when the socket drops (e.g. a
-      // paused run's VNC restarting); keep retries on with a short delay.
-      reconnect: 'true',
-      reconnect_delay: '2000',
-      // NOTE: noVNC 1.x (the Ubuntu 'novnc' package) names this setting
-      // 'encrypt' — the old noVNC 0.x 'ssl' param is silently ignored.
-      // It decides ws:// vs wss:// and must match the backend scheme.
+      // ws:// vs wss:// must match the backend scheme.
       encrypt: String(API_URL.startsWith('https')),
       path,
     })
-    // Explicit port beats noVNC's fallback (the iframe's own location
-    // port); only omitted when the backend itself has none (80/443).
     if (port) params.set('port', port)
-    return `${API_URL}/novnc/vnc.html?${params.toString()}`
+    return `${API_URL}/novnc/bridge.html?${params.toString()}`
   }, [run.id])
 
   // Loading (query in flight) or disabled feature: nothing to render yet.

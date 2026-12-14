@@ -134,6 +134,47 @@ def _wait_port(port: int, timeout: float = 8.0) -> bool:
     return False
 
 
+def _wait_vnc_ready(port: int, proc: subprocess.Popen,
+                    timeout: float = 8.0) -> bool:
+    """Wait until the listener on ``port`` is REALLY the VNC server.
+
+    Plain TCP connect (the old ``_wait_port``) is NOT enough: between
+    ``_free_port()`` and x11vnc's bind there is a TOCTOU window, and Chrome
+    — launched seconds later with dozens of internal listeners (DevTools,
+    mojo, …) — can occupy an ephemeral port too. A wrong listener accepts
+    TCP just as happily, the handle would look 'available', and the noVNC
+    handshake would die instantly: the exact 'Failed to connect to
+    server' with a perfectly healthy-looking run. A VNC server speaks
+    RFB, so we read the banner: the first bytes MUST be 'RFB nnn.nnn'.
+    Also fails fast when the x11vnc process itself exits (e.g. the port
+    was already taken and it refused to bind).
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            logger.warning("x11vnc exited during startup (rc=%s) — port %d "
+                           "was probably taken by another process.",
+                           proc.returncode, port)
+            return False
+        try:
+            with socket.create_connection(("127.0.0.1", port),
+                                          timeout=0.5) as sock:
+                sock.settimeout(1.0)
+                banner = sock.recv(12)
+            if banner.startswith(b"RFB "):
+                return True
+            logger.warning("Port %d accepted a connection but is NOT a VNC "
+                           "server (banner %r) — another process took the "
+                           "port. Retrying with a new port…", port,
+                           banner[:8])
+        except OSError:
+            pass
+        time.sleep(0.1)
+    logger.warning("No RFB banner on port %d within %.0fs — VNC server "
+                   "did not come up.", port, timeout)
+    return False
+
+
 def _free_port() -> int:
     """An unused localhost TCP port (small TOCTOU window — acceptable for
     an internal VNC port; x11vnc failing to bind is caught and reported)."""
@@ -147,13 +188,25 @@ class VncManager:
 
     Called from the runner threads (start/stop) and from the API
     (read-only lookups). One session → one virtual display → one x11vnc.
+
+    CHANGED (self-healing): the manager now tracks process liveness and
+    can respawn a dead x11vnc on the same display, because a VNC server
+    that died mid-run used to leave a still-'available' handle that every
+    noVNC connection instantly bounced off ('Failed to connect to
+    server') with nothing in the logs explaining why.
     """
+
+    HEAL_COOLDOWN_S = 3.0
 
     def __init__(self):
         self._handles: dict[str, VncHandle] = {}
         self._xvfb_procs: dict[str, _VncProcess] = {}
         self._vnc_procs: dict[str, _VncProcess] = {}
         self._lock = threading.RLock()
+        # Last failure reason per session (shown by the browser status
+        # endpoint so the panel can explain WHY instead of failing dumbly).
+        self._last_error: dict[str, str] = {}
+        self._last_heal: dict[str, float] = {}
 
     # -----------------------------------------------------------
     # Lookup (API side)
@@ -165,6 +218,37 @@ class VncManager:
 
     def is_active(self, session_id: str) -> bool:
         return self.get(session_id) is not None
+
+    def pair_alive(self, session_id: str) -> bool:
+        """True when BOTH managed OS processes of the pair still run.
+
+        A handle whose x11vnc/Xvfb died is a zombie: the API would keep
+        advertising it as available and every viewer connection would
+        bounce. Also checks that the registered port still answers with an
+        RFB banner — a dead-but-unreaped child or a port hijacked by
+        another process must not pass as a healthy stream.
+        """
+        with self._lock:
+            xvfb = self._xvfb_procs.get(session_id)
+            vnc = self._vnc_procs.get(session_id)
+        if xvfb is None or vnc is None:
+            return False
+        if xvfb.proc.poll() is not None or vnc.proc.poll() is not None:
+            return False
+        handle = self.get(session_id)
+        if handle is None:
+            return False
+        try:
+            with socket.create_connection(("127.0.0.1", handle.port),
+                                          timeout=0.5) as sock:
+                sock.settimeout(1.0)
+                return bool(sock.recv(4).startswith(b"RFB "))
+        except OSError:
+            return False
+
+    def last_error(self, session_id: str) -> str | None:
+        with self._lock:
+            return self._last_error.get(session_id)
 
     def missing_vnc_binaries(self) -> list[str]:
         """The VNC binaries missing on this host (empty = all installed).
@@ -178,70 +262,199 @@ class VncManager:
     # -----------------------------------------------------------
     # Lifecycle (runner side)
     # -----------------------------------------------------------
-    def start_session_vnc(self, session_id: str) -> VncHandle | None:
-        """Bring up the virtual display + VNC server for one run.
+    def ensure_session_vnc(self, session_id: str) -> VncHandle | None:
+        """Return a LIVE handle for the session, self-healing what broke.
 
-        Returns the handle, or ``None`` when the feature is unavailable on
-        this host — the caller then keeps the legacy local-window flow.
+        - no handle        → start a fresh pair (same as start_session_vnc)
+        - pair healthy     → return it unchanged
+        - x11vnc dead,
+          Xvfb alive       → respawn ONLY x11vnc on the same display: Chrome
+                             keeps rendering, the view comes back on a new
+                             port within seconds
+        - Xvfb dead        → tear down (the browser on that display is gone
+                             anyway) and return None
+
+        ``None`` means 'no view available now' — the caller keeps working
+        and the status endpoint explains the reason. Heal attempts are
+        rate-limited so concurrent status polls cannot spawn-storm.
         """
         if not vnc_available():
             return None
 
         with self._lock:
-            if session_id in self._handles:      # already up (shouldn't happen)
-                return self._handles[session_id]
-            display = self._pick_display()
-            if display is None:
-                logger.warning("No free X display in %d..%d — remote view off.",
-                               VNC_DISPLAY_MIN, VNC_DISPLAY_MAX)
-                return None
+            handle = self._handles.get(session_id)
+            xvfb = self._xvfb_procs.get(session_id)
+            vnc = self._vnc_procs.get(session_id)
 
-            xvfb = _VncProcess(
-                ["Xvfb", f":{display}",
-                 "-screen", "0", f"{VNC_SCREEN_WIDTH}x{VNC_SCREEN_HEIGHT}x24",
-                 "-nolisten", "tcp", "+extension", "RANDR"],
-                f"Xvfb:{display}({session_id})",
-            )
-            if not _wait_socket(_display_socket(display)):
-                logger.warning("Xvfb :%d did not come up — remote view off.",
-                               display)
-                xvfb.stop()
-                return None
+            if handle is not None and self._pair_alive_locked(
+                    session_id, handle, xvfb, vnc):
+                self._last_error.pop(session_id, None)
+                return handle
 
-            port = _free_port()
-            vnc = _VncProcess(
-                ["x11vnc", "-display", f":{display}",
-                 "-rfbport", str(port),
-                 "-localhost", "-nopw",
-                 "-forever", "-shared",
-                 "-noxdamage", "-wait", "5", "-defer", "10"],
-                f"x11vnc:{display}({session_id})",
-            )
-            if not _wait_port(port):
-                logger.warning("x11vnc on port %d did not come up — "
-                               "remote view off.", port)
-                vnc.stop()
-                xvfb.stop()
-                return None
+            if handle is not None:
+                # Something died. Xvfb death is unrecoverable (the Chrome
+                # window lived on that display and is gone with it).
+                if xvfb is None or xvfb.proc.poll() is not None:
+                    self._last_error[session_id] = (
+                        "The virtual display (Xvfb) of this run died — the "
+                        "live view cannot recover. The run itself keeps "
+                        "going; start a new run to get a fresh view.")
+                    logger.warning("Session %s: Xvfb died — tearing the VNC "
+                                   "pair down.", session_id)
+                    self._teardown_locked(session_id)
+                    return None
+                if vnc is None or vnc.proc.poll() is not None:
+                    # Heal only when the previous attempt is not brand new
+                    # (concurrent polls would otherwise race here).
+                    now = time.monotonic()
+                    if now - self._last_heal.get(session_id, 0.0) < self.HEAL_COOLDOWN_S:
+                        return None
+                    self._last_heal[session_id] = now
+                    new_handle = self._respawn_vnc_locked(session_id, handle)
+                    if new_handle is not None:
+                        self._last_error.pop(session_id, None)
+                        return new_handle
+                    self._last_error[session_id] = (
+                        "The VNC server of this run died and the automatic "
+                        "restart failed. The run keeps going; the live view "
+                        "will retry on the next check.")
+                    return None
 
-            handle = VncHandle(
-                session_id=session_id, display=display, port=port,
-                width=VNC_SCREEN_WIDTH, height=VNC_SCREEN_HEIGHT,
-            )
-            self._handles[session_id] = handle
-            self._xvfb_procs[session_id] = xvfb
-            self._vnc_procs[session_id] = vnc
+            # No handle at all — start a fresh pair.
+            return self._start_pair_locked(session_id)
 
-        logger.info("Session %s: virtual display :%d, VNC on 127.0.0.1:%d.",
-                    session_id, display, port)
-        return handle
+    def start_session_vnc(self, session_id: str) -> VncHandle | None:
+        """Bring up the virtual display + VNC server for one run (runner
+        entry point). Kept as the runner-facing name — it now goes
+        through the self-healing ensure() path, which for a session
+        without a handle simply starts a fresh pair.
+
+        Returns the handle, or ``None`` when the feature is unavailable on
+        this host — the caller then keeps the legacy local-window flow.
+        """
+        return self.ensure_session_vnc(session_id)
 
     def stop_session_vnc(self, session_id: str) -> None:
         """Tear the pair down (browser already closed by the runner)."""
         with self._lock:
-            handle = self._handles.pop(session_id, None)
-            xvfb = self._xvfb_procs.pop(session_id, None)
-            vnc = self._vnc_procs.pop(session_id, None)
+            self._teardown_locked(session_id)
+
+    # -----------------------------------------------------------
+    # Internal helpers (call ONLY while holding self._lock)
+    # -----------------------------------------------------------
+    def _pair_alive_locked(self, session_id, handle, xvfb, vnc) -> bool:
+        if handle is None or xvfb is None or vnc is None:
+            return False
+        if xvfb.proc.poll() is not None or vnc.proc.poll() is not None:
+            return False
+        try:
+            with socket.create_connection(("127.0.0.1", handle.port),
+                                          timeout=0.5) as sock:
+                sock.settimeout(1.0)
+                return bool(sock.recv(4).startswith(b"RFB "))
+        except OSError:
+            return False
+
+    def _spawn_xvfb_locked(self, session_id: str, display: int) -> _VncProcess:
+        return _VncProcess(
+            ["Xvfb", f":{display}",
+             "-screen", "0", f"{VNC_SCREEN_WIDTH}x{VNC_SCREEN_HEIGHT}x24",
+             "-nolisten", "tcp", "+extension", "RANDR"],
+            f"Xvfb:{display}({session_id})",
+        )
+
+    def _spawn_x11vnc_locked(self, session_id: str, display: int,
+                             port: int) -> _VncProcess:
+        return _VncProcess(
+            ["x11vnc", "-display", f":{display}",
+             "-rfbport", str(port),
+             "-localhost", "-nopw",
+             "-forever", "-shared",
+             "-noxdamage", "-wait", "5", "-defer", "10"],
+            f"x11vnc:{display}({session_id})",
+        )
+
+    def _start_pair_locked(self, session_id: str) -> VncHandle | None:
+        """Fresh Xvfb + x11vnc pair for the session."""
+        display = self._pick_display()
+        if display is None:
+            self._last_error[session_id] = (
+                "No free X display number on the server — all "
+                f"{VNC_DISPLAY_MIN}..{VNC_DISPLAY_MAX} are in use.")
+            logger.warning("No free X display in %d..%d — remote view off.",
+                           VNC_DISPLAY_MIN, VNC_DISPLAY_MAX)
+            return None
+
+        xvfb = self._spawn_xvfb_locked(session_id, display)
+        if not _wait_socket(_display_socket(display)):
+            self._last_error[session_id] = (
+                "The virtual display (Xvfb) failed to start on the server.")
+            logger.warning("Xvfb :%d did not come up — remote view off.",
+                           display)
+            xvfb.stop()
+            return None
+
+        handle = self._start_x11vnc_locked(session_id, display, xvfb)
+        if handle is None:
+            xvfb.stop()
+            return None
+
+        self._handles[session_id] = handle
+        self._xvfb_procs[session_id] = xvfb
+        logger.info("Session %s: virtual display :%d, VNC on 127.0.0.1:%d.",
+                    session_id, handle.display, handle.port)
+        return handle
+
+    def _start_x11vnc_locked(self, session_id: str, display: int,
+                             xvfb: _VncProcess) -> VncHandle | None:
+        """Spawn x11vnc on a verified port; a plain TCP open is NOT enough
+        (see _wait_vnc_ready) — a wrong listener would look available and
+        bounce every noVNC connection silently. A refused bind or a hijack
+        is retried on a couple of fresh ports before giving up."""
+        for attempt in range(3):
+            port = _free_port()
+            vnc = self._spawn_x11vnc_locked(session_id, display, port)
+            if _wait_vnc_ready(port, vnc.proc):
+                # Register the process FIRST — a handle without a registered
+                # x11vnc process is a zombie in pair_alive() and would be
+                # rejected/reflapped by every health check.
+                self._vnc_procs[session_id] = vnc
+                return VncHandle(
+                    session_id=session_id, display=display, port=port,
+                    width=VNC_SCREEN_WIDTH, height=VNC_SCREEN_HEIGHT,
+                )
+            vnc.stop()
+            logger.warning("x11vnc on port %d did not come up (attempt "
+                           "%d/3) — trying a new port.", port, attempt + 1)
+        self._last_error[session_id] = (
+            "The VNC server could not start on the server (its port never "
+            "became a working RFB listener).")
+        logger.warning("Session %s: x11vnc failed to start after 3 "
+                       "attempts — remote view off.", session_id)
+        return None
+
+    def _respawn_vnc_locked(self, session_id: str,
+                            old_handle: VncHandle) -> VncHandle | None:
+        """Restart ONLY x11vnc on the same (still-alive) display."""
+        logger.info("Session %s: x11vnc died — restarting it on the same "
+                    "display :%d.", session_id, old_handle.display)
+        self._vnc_procs.pop(session_id, None)  # old proc already dead
+        handle = self._start_x11vnc_locked(session_id, old_handle.display,
+                                           self._xvfb_procs.get(session_id))
+        if handle is None:
+            return None
+        self._handles[session_id] = handle
+        logger.info("Session %s: VNC view recovered — new port "
+                    "127.0.0.1:%d (was %d).", session_id, handle.port,
+                    old_handle.port)
+        return handle
+
+    def _teardown_locked(self, session_id: str) -> None:
+        handle = self._handles.pop(session_id, None)
+        xvfb = self._xvfb_procs.pop(session_id, None)
+        vnc = self._vnc_procs.pop(session_id, None)
+        self._last_error.pop(session_id, None)
+        self._last_heal.pop(session_id, None)
         if vnc is not None:
             vnc.stop()
         if xvfb is not None:

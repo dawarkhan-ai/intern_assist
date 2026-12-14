@@ -1,0 +1,156 @@
+<!doctype html>
+<!--
+  intern_assist — self-healing noVNC viewer page.
+
+  WHY THIS EXISTS: the distro's noVNC 1.x vnc.html/ui.js gives up FOREVER
+  after one unclean disconnect (its `reconnect` setting only retries
+  CLEAN disconnects — see noVNC 1.2 app/ui.js disconnectFinished). An
+  x11vnc that blips mid-run (restart, heal, network hiccup) therefore
+  left the user staring at a permanent red "Failed to connect to
+  server" even though the automation was alive and the stream was back.
+
+  This page drives the SAME noVNC core (core/rfb.js, served by this
+  backend at /novnc/) but:
+    * builds the WebSocket URL itself — host, port, encrypt and path all
+      come from the query string (no ui.js param quirks)
+    * retries EVERY disconnect — clean or not — every 2s until the page
+      (iframe) is closed, showing progress instead of a dead red error
+
+  Query params (set by frontend/src/components/BrowserView.tsx):
+    host    backend hostname (no port)
+    port    backend port (omit for 443/80)
+    encrypt true → wss://, false → ws://
+    path    WebSocket path including ?token=…
+    resize  scale (default) | remote | off
+-->
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Live browser</title>
+  <style>
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: #111;
+      overflow: hidden;
+    }
+    #screen {
+      width: 100%; height: 100%;
+      display: flex; align-items: center; justify-content: center;
+    }
+    /* noVNC canvas fills the viewport */
+    #screen canvas {
+      max-width: 100%; max-height: 100%;
+    }
+    #overlay {
+      position: fixed; inset: 0;
+      display: flex; flex-direction: column; gap: 8px;
+      align-items: center; justify-content: center;
+      background: #111; color: #cfd8dc;
+      font-family: system-ui, sans-serif; font-size: 14px;
+      text-align: center; padding: 0 24px;
+      transition: opacity .25s ease;
+      z-index: 10;
+    }
+    #overlay.hidden { opacity: 0; pointer-events: none; }
+    #spinner {
+      width: 26px; height: 26px;
+      border: 3px solid #37474f; border-top-color: #4fc3f7;
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #err { color: #ef9a9a; max-width: 520px; }
+  </style>
+</head>
+<body>
+  <div id="screen"></div>
+  <div id="overlay">
+    <div id="spinner"></div>
+    <div id="status">Connecting to the live browser…</div>
+    <div id="err"></div>
+  </div>
+
+  <script type="module">
+    import RFB from './core/rfb.js';
+
+    const params = new URLSearchParams(location.search);
+    const host = params.get('host');
+    const port = params.get('port');          // '' → default (80/443)
+    const encrypt = params.get('encrypt') === 'true';
+    const path = params.get('path') || 'websockify';
+    const resize = params.get('resize') || 'scale';
+
+    const statusEl = document.getElementById('status');
+    const errEl = document.getElementById('err');
+    const overlayEl = document.getElementById('overlay');
+    const screenEl = document.getElementById('screen');
+
+    let attempt = 0;
+    let rfb = null;
+    let retryTimer = null;
+
+    function setStatus(text) {
+      statusEl.textContent = text;
+      overlayEl.classList.remove('hidden');
+    }
+
+    function buildUrl() {
+      let url = (encrypt ? 'wss' : 'ws') + '://' + host;
+      if (port) url += ':' + port;
+      url += '/' + path;
+      return url;
+    }
+
+    function connect() {
+      attempt += 1;
+      setStatus(attempt === 1
+        ? 'Connecting to the live browser…'
+        : 'Reconnecting to the live browser… (attempt ' + attempt + ')');
+      errEl.textContent = '';
+
+      try {
+        rfb = new RFB(screenEl, buildUrl(), { shared: true });
+      } catch (e) {
+        scheduleRetry(String(e));
+        return;
+      }
+      rfb.scaleViewport = resize === 'scale';
+      rfb.resizeSession = resize === 'remote';
+      rfb.background = '#111';
+
+      rfb.addEventListener('connect', () => {
+        // Stream up — hide the overlay and reset the attempt counter so a
+        // later blip starts a fresh, friendly status again.
+        attempt = 0;
+        overlayEl.classList.add('hidden');
+      });
+
+      rfb.addEventListener('disconnect', (e) => {
+        rfb = null;
+        // THE FIX: noVNC's stock ui.js gives up forever here when the
+        // disconnect is unclean. We never give up — the run is usually
+        // still alive, and the backend self-heals the VNC server within
+        // seconds; the next attempt succeeds.
+        if (e.detail && e.detail.clean) {
+          setStatus('Stream ended — reconnecting…');
+        } else {
+          setStatus('Live view dropped — reconnecting…');
+        }
+        scheduleRetry(null);
+      });
+    }
+
+    function scheduleRetry(errText) {
+      errEl.textContent = errText || '';
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = setTimeout(connect, 2000);
+    }
+
+    if (!host || !path) {
+      setStatus('Cannot open the live view — missing stream parameters.');
+    } else {
+      connect();
+    }
+  </script>
+</body>
+</html>

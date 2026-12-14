@@ -68,26 +68,47 @@ def _require_live_session(session_id: str, user: User) -> dict:
 # ---------------------------------------------------------------
 # REST endpoints
 # ---------------------------------------------------------------
+def _heal_or_get(session_id: str, session: dict) -> tuple[object | None,
+                                                            str | None]:
+    """The (possibly self-healed) VNC handle + a human reason when off.
+
+    CHANGED: this used to report the bare in-memory handle, which could be
+    a ZOMBIE — x11vnc (or the whole pair) had died while the handle stayed
+    registered, so the panel said 'available' while every viewer
+    connection was bounced instantly. ensure_session_vnc() now verifies
+    real liveness (processes + RFB banner) and restarts a dead x11vnc.
+    Healing is only attempted while the run can still use a view — never
+    for terminal runs (the runner already tore the pair down).
+    """
+    if not REMOTE_BROWSER_CONTROL:
+        return None, "Remote browser control is disabled on the server."
+    if session["status"] not in ("running", "awaiting_manual_action"):
+        return None, ("The run is %s — the live view is closed after the "
+                      "browser phase ends." % session["status"])
+    handle = vnc_manager.ensure_session_vnc(session_id)
+    if handle is not None:
+        return handle, None
+    if vnc_manager.missing_vnc_binaries():
+        return None, ("The server is missing the remote-view binaries: "
+                      + ", ".join(vnc_manager.missing_vnc_binaries())
+                      + ". Deploy the backend with docker-compose.yml to "
+                        "enable the live view; the run itself continues "
+                        "normally.")
+    stored = vnc_manager.last_error(session_id)
+    if stored:
+        return None, stored
+    return None, ("No live VNC stream for this run right now — it starts "
+                  "with the browser and retries automatically every few "
+                  "seconds.")
+
+
 @router.get("/applications/{session_id}/browser")
 def browser_status(session_id: str,
                    user: User = Depends(get_current_user)):
     """Can the client attach a live view to this run?"""
     session = _require_live_session(session_id, user)
-    handle = vnc_manager.get(session_id)
+    handle, reason = _heal_or_get(session_id, session)
     active = handle is not None
-    if active:
-        reason = None
-    elif vnc_manager.missing_vnc_binaries():
-        reason = ("No live VNC stream for this session — the server is "
-                  "missing binaries: "
-                  + ", ".join(vnc_manager.missing_vnc_binaries())
-                  + ". Deploy the backend with docker-compose.yml to "
-                    "enable the live view; the run itself continues "
-                    "normally.")
-    else:
-        reason = ("No live VNC stream for this session — it is either "
-                  "finished, or the stream was not available on the "
-                  "server when the run started.")
     return {
         "session_id": session_id,
         "status": session["status"],
@@ -116,16 +137,14 @@ async def browser_attach(session_id: str,
         raise HTTPException(
             409, f"Session is {session['status']} — no live browser to "
                   "attach to.")
-    handle = vnc_manager.get(session_id)
+    handle = vnc_manager.ensure_session_vnc(session_id)
     if handle is None:
-        # Only useful when the browser is still opening/paused — for a
-        # run already past browser launch there is nothing to show; a
-        # fresh start here would show an empty desktop.
+        stored = vnc_manager.last_error(session_id)
         raise HTTPException(
-            409, "No VNC display exists for this run — the browser was "
-                 "launched before remote control was available, or the "
-                 "run is past its browser phase. Start a new run to use "
-                 "the remote view.")
+            409, stored or "No live VNC stream for this run — the browser "
+                           "was launched before remote control was "
+                           "available, or the run is past its browser "
+                           "phase. Start a new run to use the remote view.")
     return {
         "session_id": session_id,
         "available": True,
@@ -186,6 +205,20 @@ async def browser_stream(websocket: WebSocket, session_id: str):
         await websocket.close(
             code=4409, reason="No live VNC stream for this session.")
         return
+    if not vnc_manager.pair_alive(session_id):
+        # The handle exists but the pair is a zombie (a process died or
+        # the port stopped speaking RFB). Closing with a CLEAR reason —
+        # this used to be the invisible failure: the viewer saw 'Failed
+        # to connect to server' with nothing in the backend log. The
+        # status poll (every few seconds) self-heals the pair, so the
+        # client's next attempt succeeds.
+        logger.warning("VNC bridge refused: session %s handle is a zombie "
+                       "(process dead or port not speaking RFB) — waiting "
+                       "for the status poll to heal it.", session_id)
+        await websocket.close(
+            code=4409, reason="VNC server of this run is down — restarting "
+                              "it automatically; try again in a few seconds.")
+        return
 
     await websocket.accept()
     logger.info("VNC bridge open: session %s ← user %s.",
@@ -195,6 +228,10 @@ async def browser_stream(websocket: WebSocket, session_id: str):
         reader, writer = await asyncio.open_connection("127.0.0.1",
                                                        handle.port)
     except OSError as exc:
+        # This failure used to be completely silent — no log line at all,
+        # so 'bridge open → closed' was undiagnosable.
+        logger.warning("VNC bridge: TCP to x11vnc on port %d failed: %s",
+                       handle.port, exc)
         await websocket.close(code=1011, reason=f"VNC server unreachable: {exc}")
         return
 
@@ -239,7 +276,34 @@ async def browser_stream(websocket: WebSocket, session_id: str):
 # noVNC static hosting (/novnc/…) — served by the backend so the
 # frontend needs nothing else. Optional: when the folder is absent the
 # frontend shows the "not installed" hint instead.
+#
+# NEW — /novnc/bridge.html: our own resilient viewer page (served from
+# app/static/, NOT the distro's noVNC folder). noVNC 1.2's stock ui.js
+# gives up FOREVER after one unclean disconnect (its reconnect setting
+# only retries CLEAN disconnects), which is exactly the stuck "Failed
+# to connect to server" screen. bridge.html drives the same RFB core
+# but retries every unclean disconnect until the iframe is closed.
 # ---------------------------------------------------------------
+_BRIDGE_HTML_PATH = os.path.join(os.path.dirname(__file__), "..",
+                                 "static", "bridge.html")
+
+
+@router.get("/novnc/bridge.html", include_in_schema=False,
+            response_model=None)
+async def novnc_bridge_page() -> HTMLResponse | JSONResponse:
+    """The self-healing viewer page (registered BEFORE the /novnc/{path}
+    catch-all so the static folder never shadows it)."""
+    if not REMOTE_BROWSER_CONTROL:
+        return JSONResponse({"error": "Remote browser control disabled."},
+                            status_code=503)
+    try:
+        with open(_BRIDGE_HTML_PATH, "r", encoding="utf-8") as fh:
+            return HTMLResponse(fh.read())
+    except OSError:
+        return JSONResponse({"error": "bridge.html not deployed."},
+                            status_code=503)
+
+
 @router.get("/novnc", include_in_schema=False, response_model=None)
 async def novnc_index() -> HTMLResponse | JSONResponse:
     return _novnc_file("vnc.html")
