@@ -197,6 +197,15 @@ class VncManager:
     """
 
     HEAL_COOLDOWN_S = 3.0
+    # How many times _pair_alive_locked retries the RFB banner read before
+    # declaring the pair dead. A SINGLE transient refusal (x11vnc briefly
+    # busy mid-handshake with another viewer, a kernel backlog blip) used
+    # to return False → ensure_session_vnc respawned x11vnc → the active
+    # viewer's TCP connection died → the bridge logged 'open → closed' in
+    # ~1s and noVNC reconnected, looping forever. Retrying absorbs the
+    # blip without tearing a working stream down.
+    LIVENESS_RETRY = 3
+    LIVENESS_RETRY_DELAY_S = 0.25
 
     def __init__(self):
         self._handles: dict[str, VncHandle] = {}
@@ -207,6 +216,13 @@ class VncManager:
         # endpoint so the panel can explain WHY instead of failing dumbly).
         self._last_error: dict[str, str] = {}
         self._last_heal: dict[str, float] = {}
+        # NEW — count of viewer WebSocket bridges currently pumping bytes
+        # for this session. The status-poll self-heal path checks this
+        # before respawning x11vnc: a respawn kills every active viewer's
+        # TCP connection, so we only do it when the x11vnc PROCESS is
+        # actually dead (poll() is not None), never just because a banner
+        # probe transiently failed while a viewer is connected.
+        self._active_viewers: dict[str, int] = {}
 
     # -----------------------------------------------------------
     # Lookup (API side)
@@ -249,6 +265,34 @@ class VncManager:
     def last_error(self, session_id: str) -> str | None:
         with self._lock:
             return self._last_error.get(session_id)
+
+    # -----------------------------------------------------------
+    # Active-viewer registry (called by the WebSocket bridge)
+    # -----------------------------------------------------------
+    def register_viewer(self, session_id: str) -> None:
+        """Called by the bridge right after it accepts a WebSocket and
+        opens the TCP leg to x11vnc. While at least one viewer is
+        registered, the status-poll self-heal will NOT respawn x11vnc on a
+        transient banner-probe failure — a respawn would sever the very
+        stream we are trying to keep alive."""
+        with self._lock:
+            self._active_viewers[session_id] = (
+                self._active_viewers.get(session_id, 0) + 1)
+
+    def release_viewer(self, session_id: str) -> None:
+        """Called by the bridge when either pump ends (viewer disconnected
+        or x11vnc closed the TCP). Pairs with register_viewer; never
+        raises."""
+        with self._lock:
+            n = self._active_viewers.get(session_id, 0)
+            if n <= 1:
+                self._active_viewers.pop(session_id, None)
+            else:
+                self._active_viewers[session_id] = n - 1
+
+    def active_viewers(self, session_id: str) -> int:
+        with self._lock:
+            return self._active_viewers.get(session_id, 0)
 
     def missing_vnc_binaries(self) -> list[str]:
         """The VNC binaries missing on this host (empty = all installed).
@@ -343,17 +387,42 @@ class VncManager:
     # Internal helpers (call ONLY while holding self._lock)
     # -----------------------------------------------------------
     def _pair_alive_locked(self, session_id, handle, xvfb, vnc) -> bool:
+        """True only when the pair is REALLY alive: processes running AND
+        the registered port still answers with an RFB banner.
+
+        Retries the banner probe a few times before declaring death: a
+        single transient refusal (x11vnc briefly mid-handshake with
+        another viewer, a backlog blip) used to make this return False,
+        which sent ensure_session_vnc down the respawn path — and the
+        respawn killed the active viewer's TCP connection, producing the
+        ~1s 'bridge open → closed' loop. With viewers connected we are
+        EXTRA conservative: only the process-poll (cheap, deterministic)
+        can fail the check; a banner probe that eventually succeeds is
+        enough."""
         if handle is None or xvfb is None or vnc is None:
             return False
         if xvfb.proc.poll() is not None or vnc.proc.poll() is not None:
             return False
-        try:
-            with socket.create_connection(("127.0.0.1", handle.port),
-                                          timeout=0.5) as sock:
-                sock.settimeout(1.0)
-                return bool(sock.recv(4).startswith(b"RFB "))
-        except OSError:
-            return False
+        # When a viewer is actively streaming, a flaky banner probe must
+        # NOT tear the pair down — the TCP leg is provably carrying RFB
+        # bytes, so the port IS a VNC server; a fresh probe just lost the
+        # race with x11vnc's accept loop. Trust the live process state.
+        if self._active_viewers.get(session_id, 0) > 0:
+            return True
+        for attempt in range(self.LIVENESS_RETRY):
+            try:
+                with socket.create_connection(("127.0.0.1", handle.port),
+                                              timeout=0.5) as sock:
+                    sock.settimeout(1.0)
+                    banner = sock.recv(4)
+                    if banner.startswith(b"RFB "):
+                        return True
+                    # Wrong listener (port hijacked) — no point retrying.
+                    return False
+            except OSError:
+                pass
+            time.sleep(self.LIVENESS_RETRY_DELAY_S)
+        return False
 
     def _spawn_xvfb_locked(self, session_id: str, display: int) -> _VncProcess:
         return _VncProcess(

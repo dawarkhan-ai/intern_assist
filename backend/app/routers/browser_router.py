@@ -157,11 +157,34 @@ async def browser_attach(session_id: str,
 # ---------------------------------------------------------------
 # WebSocket bridge: browser (noVNC) ⇄ x11vnc
 # ---------------------------------------------------------------
+def _pick_vnc_subprotocol(websocket: WebSocket) -> str | None:
+    """Pick the WebSocket subprotocol to echo back in the 101 response.
+
+    noVNC's RFB core (core/rfb.js) opens its socket as
+    ``new WebSocket(uri, "binary")``, so the browser advertises
+    ``Sec-WebSocket-Protocol: binary``. RFC 6455 §4.2.2 says the server
+    MUST return one of the offered subprotocols; returning none when the
+    client offered some makes the browser abort the connection right
+    after the handshake — the invisible cause of the
+    'bridge open → closed in ~3s' loop. We accept ``binary`` when the
+    client asked for it, else fall back to no subprotocol (raw bridges,
+    debug clients) so nothing else regresses.
+    """
+    offered = websocket.headers.get("sec-websocket-protocol", "")
+    if not offered:
+        return None
+    offered = [p.strip().lower() for p in offered.split(",") if p.strip()]
+    if "binary" in offered:
+        return "binary"
+    # Accept the first offered subprotocol the caller asked for — keeps
+    # the handshake valid for any future/alternate viewer.
+    return offered[0] if offered else None
+
+
 async def _websocket_user(websocket: WebSocket) -> User | None:
     """Authenticate a WebSocket handshake. Browsers cannot set an
     Authorization header on a WebSocket, so the JWT is accepted as
     ``?token=`` too. Returns None on failure (caller closes the socket)."""
-    # Header first (works for non-browser clients)
     auth = websocket.headers.get("authorization", "")
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else None
     if not token:
@@ -220,9 +243,24 @@ async def browser_stream(websocket: WebSocket, session_id: str):
                               "it automatically; try again in a few seconds.")
         return
 
-    await websocket.accept()
-    logger.info("VNC bridge open: session %s ← user %s.",
-                session_id, user.id)
+    # THE FIX (root cause of the "bridge open → closed in ~3s" loop):
+    # noVNC's RFB core opens its WebSocket with the ``binary``
+    # subprotocol (new WebSocket(uri, "binary")), so the browser sends
+    #   Sec-WebSocket-Protocol: binary
+    # in the handshake. Per RFC 6455 §4.2.2, when the client offers
+    # subprotocols and the server's 101 response carries NONE of them,
+    # the browser MUST abort the connection — onerror + onclose fire
+    # immediately, before any RFB byte is exchanged. The TCP bridge to
+    # x11vnc opened fine and the RFB banner was healthy, but the noVNC
+    # client tore the socket down right after the handshake → exactly
+    # the symptom "VNC bridge open … VNC bridge closed" a few seconds
+    # apart, with no error line in the backend log. Accepting WITH the
+    # requested subprotocol makes the handshake valid and the stream
+    # then stays up for the whole run.
+    subprotocol = _pick_vnc_subprotocol(websocket)
+    await websocket.accept(subprotocol=subprotocol)
+    logger.info("VNC bridge open: session %s ← user %s (subprotocol=%r).",
+                session_id, user.id, subprotocol)
 
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1",
@@ -234,6 +272,13 @@ async def browser_stream(websocket: WebSocket, session_id: str):
                        handle.port, exc)
         await websocket.close(code=1011, reason=f"VNC server unreachable: {exc}")
         return
+
+    # NEW — tell the manager a viewer is actively pumping bytes for this
+    # session. While at least one viewer is registered, the status-poll
+    # self-heal trusts the live process state instead of probing the port,
+    # so a transient banner-probe failure can no longer trigger an x11vnc
+    # respawn that would sever THIS stream (the ~1s open→close loop).
+    vnc_manager.register_viewer(session_id)
 
     async def _pump_to_client() -> None:
         """x11vnc → browser: RFB framebuffer/updates."""
@@ -262,7 +307,13 @@ async def browser_stream(websocket: WebSocket, session_id: str):
 
     # Both directions run concurrently; the pair ends when EITHER side
     # closes (a stopped run stops x11vnc → the read returns EOF).
-    await asyncio.gather(_pump_to_client(), _pump_to_vnc())
+    try:
+        await asyncio.gather(_pump_to_client(), _pump_to_vnc())
+    finally:
+        # Always release the viewer slot — even on an exception inside a
+        # pump — so the manager's self-heal can resume probing the port
+        # once no one is watching.
+        vnc_manager.release_viewer(session_id)
 
     writer.close()
     try:
