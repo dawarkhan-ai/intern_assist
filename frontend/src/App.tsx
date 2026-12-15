@@ -31,6 +31,11 @@ export default function App() {
 
   const showTabs = user !== null
 
+  // The run whose live browser stays pinned to the right side. Kept
+  // mounted across tab switches so the VNC stream survives them; a
+  // terminal run has no stream any more, so the column collapses then.
+  const liveRun = run && !isTerminal(run.status) ? run : null
+
   // Still validating the stored token at startup — avoid flashing the login.
   if (isInitializing && !user && !isGuest) {
     return (
@@ -148,81 +153,97 @@ export default function App() {
         </nav>
       )}
 
-      <main className="app-main">
-        {(!showTabs || tab === 'run') && (
-          <>
-            <StartForm
-              onOpenRun={(sessionId) => setRunId(sessionId)}
-              requiresLogin={!user}
-            />
+      {/* NEW LAYOUT — the live browser view is pinned to the RIGHT side
+          (full height, sticky) and everything else (queue, status, logs,
+          and the My data / History tabs) lives on the LEFT.
 
-            {pollError && (
-              <div className="card error-card" role="alert">
-                <p>
-                  <strong>Cannot load this run.</strong> {pollError.message}
-                </p>
-                <button className="btn btn-ghost" onClick={dismiss}>
-                  Forget this run
-                </button>
-              </div>
-            )}
+          The BrowserView also stays MOUNTED while the user switches tabs:
+          unmounting it (the old behaviour) destroyed the noVNC iframe and
+          with it the VNC stream, so every tab change tore the live view
+          down and rebuilt it from scratch — the "automation process
+          disappears on page change" report. Now the stream survives tab
+          switches as long as the run is alive. */}
+      <main className={`app-main${liveRun ? ' with-live' : ''}`}>
+        <div className="main-left">
+          {(!showTabs || tab === 'run') && (
+            <>
+              <StartForm
+                onOpenRun={(sessionId) => setRunId(sessionId)}
+                requiresLogin={!user}
+              />
 
-            {!run && !pollError && !isLoading && (
-              <div className="card placeholder-card">
-                <p>
-                  Paste a job URL above and press <strong>Start</strong>. The
-                  backend opens the page in a Chrome window, checks your
-                  eligibility, and fills the form.
-                </p>
-                {user && (
+              {pollError && (
+                <div className="card error-card" role="alert">
                   <p>
-                    You are logged in, so this run uses <strong>your</strong>{' '}
-                    stored profile, resume and PDF — and it is saved to your
-                    history (My data → check them under the tabs).
+                    <strong>Cannot load this run.</strong> {pollError.message}
                   </p>
-                )}
-                <p>
-                  When it needs you — manual questions or the final Submit — the
-                  run pauses here and waits for your confirmation.
-                </p>
-              </div>
-            )}
+                  <button className="btn btn-ghost" onClick={dismiss}>
+                    Forget this run
+                  </button>
+                </div>
+              )}
 
-            {run && (
-              <>
-                <WaitingBanner
-                  run={run}
-                  isResuming={resume.isPending}
-                  error={resume.error}
-                  onResume={() => resume.mutate()}
-                />
-                <StatusCard
-                  run={run}
-                  isCancelling={cancel.isPending}
-                  onCancel={() => cancel.mutate()}
-                  onDismiss={dismiss}
-                />
-                {/* NEW — live VNC view of this run's automated browser;
-                    the user watches the automation and can take over. */}
-                <BrowserView run={run} />
-                {/* Polling continues (and "live" holds) until the status is terminal. */}
-                <LogsPanel events={run.events} isLive={!isTerminal(run.status)} />
-              </>
-            )}
-          </>
-        )}
+              {!run && !pollError && !isLoading && (
+                <div className="card placeholder-card">
+                  <p>
+                    Paste a job URL above and press <strong>Start</strong>. The
+                    backend opens the page in a Chrome window, checks your
+                    eligibility, and fills the form.
+                  </p>
+                  {user && (
+                    <p>
+                      You are logged in, so this run uses <strong>your</strong>{' '}
+                      stored profile, resume and PDF — and it is saved to your
+                      history (My data → check them under the tabs).
+                    </p>
+                  )}
+                  <p>
+                    When it needs you — manual questions or the final Submit — the
+                    run pauses here and waits for your confirmation.
+                  </p>
+                </div>
+              )}
 
-        {showTabs && tab === 'data' && <MyDataPanel />}
+              {run && (
+                <>
+                  <WaitingBanner
+                    run={run}
+                    isResuming={resume.isPending}
+                    error={resume.error}
+                    onResume={() => resume.mutate()}
+                  />
+                  <StatusCard
+                    run={run}
+                    isCancelling={cancel.isPending}
+                    onCancel={() => cancel.mutate()}
+                    onDismiss={dismiss}
+                  />
+                  {/* Polling continues (and "live" holds) until the status
+                      is terminal. */}
+                  <LogsPanel events={run.events} isLive={!isTerminal(run.status)} />
+                </>
+              )}
+            </>
+          )}
 
-        {showTabs && tab === 'history' && (
-          <HistoryPanel
-            onOpenRun={(sessionId) => {
-              // Reattach the live view to a stored session (works while the
-              // backend process still has it in memory).
-              setRunId(sessionId)
-              setTab('run')
-            }}
-          />
+          {showTabs && tab === 'data' && <MyDataPanel />}
+
+          {showTabs && tab === 'history' && (
+            <HistoryPanel
+              onOpenRun={(sessionId) => {
+                // Reattach the live view to a stored session (works while the
+                // backend process still has it in memory).
+                setRunId(sessionId)
+                setTab('run')
+              }}
+            />
+          )}
+        </div>
+
+        {liveRun && (
+          <aside className="main-right">
+            <BrowserView run={liveRun} />
+          </aside>
         )}
       </main>
 

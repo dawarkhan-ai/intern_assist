@@ -1,7 +1,8 @@
 /* ------------------------------------------------------------------
    Intern Assist — all styling lives here.
-   Dark theme, responsive: single column on phones, two columns on wide
-   screens (form/status on the left, live log on the right).
+   Dark theme, responsive: single column on phones; on wide screens the
+   LIVE BROWSER view is pinned to the right (full height) and everything
+   else (queue, status, logs, my data, history) is on the left.
 ------------------------------------------------------------------- */
 
 :root {
@@ -25,6 +26,11 @@
   box-sizing: border-box;
 }
 
+html {
+  /* NEW — smooth page scrolling (part of the "scroll hang" fix). */
+  scroll-behavior: smooth;
+}
+
 html,
 body,
 #root {
@@ -46,7 +52,10 @@ body {
 /* ---------- layout ---------- */
 
 .app {
-  max-width: 1080px;
+  /* NEW — wider page: the right-side live browser column needs room to
+     be properly big. On narrow screens the live view simply stacks back
+     below/above the rest (see the media query below). */
+  max-width: 1560px;
   margin: 0 auto;
   padding: clamp(1rem, 3vw, 2rem);
   display: flex;
@@ -61,37 +70,50 @@ body {
   gap: clamp(0.8rem, 2vw, 1.25rem);
 }
 
-@media (min-width: 960px) {
-  .app-main {
+/* The left column — the queue, status, logs and the My data / History
+   tabs — simply stacks; the grid below only splits it off from the
+   live browser view. */
+.main-left {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(0.8rem, 2vw, 1.25rem);
+  min-width: 0;
+}
+
+/* NEW LAYOUT — the shared live browser on the RIGHT SIDE (big, sticky,
+   full height), everything else on the left. Kicks in on wide screens
+   only; phones/tablets keep the single-column stack. */
+@media (min-width: 1100px) {
+  .app-main.with-live {
     display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    grid-template-columns: minmax(380px, 1fr) minmax(0, 1.45fr);
     align-items: start;
   }
 
-  .app-main > .start-card,
-  .app-main > .waiting-banner,
-  .app-main > .placeholder-card,
-  .app-main > .error-card,
-  .app-main > .status-card {
-    grid-column: 1;
-  }
-
-  .app-main > .logs-card {
-    grid-column: 2;
-    grid-row: 1 / span 4;
+  .main-right {
     position: sticky;
-    top: 1.5rem;
+    top: 1rem;
+    height: calc(100vh - 2rem);
     display: flex;
     flex-direction: column;
-    max-height: calc(100vh - 6rem);
+    min-width: 0;
+  }
+
+  .main-right .browser-card {
+    flex: 1;
+    min-height: 0;
+  }
+
+  /* The stream frame fills the whole sticky column — much bigger than
+     the old small fixed-ratio box squeezed into the left column. */
+  .main-right .browser-frame {
+    aspect-ratio: auto;
+    flex: 1;
+    min-height: 320px;
   }
 }
 
 /* ---------- NEW: remote browser control (live VNC view) ---------- */
-
-.app-main > .browser-card {
-  grid-column: 1;
-}
 
 .browser-card {
   display: flex;
@@ -127,6 +149,10 @@ body {
 .browser-frame {
   position: relative;
   width: 100%;
+  /* The stream's aspect ratio (set as a CSS variable by BrowserView so
+     the desktop layout can override it — see .main-right above, where
+     the frame fills the whole sticky column instead). */
+  aspect-ratio: var(--vnc-ratio, 1280 / 800);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;
@@ -535,14 +561,11 @@ body {
   font-family: var(--mono);
   font-size: 0.78rem;
   scrollbar-width: thin;
-}
-
-@media (min-width: 960px) {
-  .logs-list {
-    flex: 1;
-    max-height: none;
-    min-height: 200px;
-  }
+  /* NEW (smooth-scroll fix): momentum scrolling on touch devices, and
+     scrolling inside the log never yanks the whole page along with it. */
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
 }
 
 .log-row {

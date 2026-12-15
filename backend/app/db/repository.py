@@ -34,6 +34,7 @@ nothing is dropped, and no JSON blob is used anywhere.
 import json
 import logging
 import uuid
+from datetime import datetime, timezone
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
@@ -885,6 +886,42 @@ def get_application_history(user_id: str | uuid.UUID,
     except Exception as exc:  # noqa: BLE001
         logger.warning("get_application_history failed: %s", exc)
         return None
+
+
+def fail_stale_history_sessions() -> int:
+    """Mark every NON-terminal mirrored session as failed; called once at
+    backend startup.
+
+    A backend restart kills all worker threads and browsers, but the
+    history mirror keeps the last live status ('running',
+    'awaiting_manual_action', …) forever. The API then serves those rows
+    read-only via GET /applications/{id} — the UI polls a zombie run that
+    never finishes and resume/cancel answer 404. Returns how many rows
+    were swept. Never raises."""
+    if not is_available():
+        return 0
+    non_terminal = ("pending", "queued", "running", "awaiting_manual_action")
+    swept = 0
+    try:
+        with session_scope() as db:
+            rows = db.scalars(
+                select(ApplicationHistory)
+                .where(ApplicationHistory.status.in_(non_terminal))
+            ).all()
+            now = datetime.now(timezone.utc)
+            for row in rows:
+                row.status = "failed"
+                row.error = ("Backend restarted while this run was in "
+                             "progress — the run was interrupted.")
+                row.last_message = (
+                    "Run interrupted by a backend restart. "
+                    "Start it again from the queue.")
+                row.updated_at = now
+                swept += 1
+    except Exception as exc:  # noqa: BLE001 — startup must not die on this
+        logger.warning("fail_stale_history_sessions failed: %s", exc)
+        return 0
+    return swept
 
 
 def history_row_to_session(row: ApplicationHistory) -> dict:

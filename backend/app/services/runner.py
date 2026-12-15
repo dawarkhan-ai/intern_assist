@@ -82,6 +82,15 @@ logger = get_logger()
 #   --no-first-run / --no-default-…      no first-run dialogs over the form
 #   --disable-background-networking / --disable-sync
 #                                        fewer competing requests → snappier
+#   --enable-smooth-scrolling             THE FIX (hanging scroll in the
+#                                        shared/live browser): without it
+#                                        Chrome on Linux scrolls in fixed
+#                                        line-jumps, and over VNC every
+#                                        jump waits a network round-trip —
+#                                        the stream looked like it hung
+#                                        between steps. Animated scrolling
+#                                        turns those jumps into a steady
+#                                        flow the viewer can follow.
 #   NOTE: no --disable-gpu — it forces software rendering and was the
 #   real cause of the "laggy / half-drawn" window.
 _BROWSER_LAUNCH_ARGS = [
@@ -92,6 +101,7 @@ _BROWSER_LAUNCH_ARGS = [
     "--no-default-browser-check",
     "--disable-background-networking",
     "--disable-sync",
+    "--enable-smooth-scrolling",
 ]
 
 

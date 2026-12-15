@@ -45,6 +45,7 @@ detected the run stops and waits for your final review.
 
 import queue
 import threading
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -72,10 +73,12 @@ from app.routers import browser_router  # NEW — remote browser control (VNC/no
 from app.services.runner import run_job_application
 from app.automation.application.exceptions import ApplicationCancelled
 from app.services.session_store import (
+    AWAITING_MANUAL_ACTION,
     CANCELLED,
     COMPLETED,
     QUEUED,
     RUNNING,
+    TERMINAL_STATUSES,
     UnknownSessionError,
     owns_session,
     store,
@@ -89,11 +92,34 @@ logger = get_logger("api")
 async def lifespan(_app: FastAPI):
     # Fail fast: no DATABASE_URL or an unreachable database is fatal.
     init_db()
+    _fail_interrupted_runs()
     logger.info(
         "%s ready — %s:%s | model=%s | headless=%s | db=connected",
         APP_NAME, HOST, PORT, OLLAMA_MODEL, HEADLESS_BROWSER,
     )
     yield
+
+
+def _fail_interrupted_runs() -> None:
+    """Mark runs that died with the previous backend process as failed.
+
+    Sessions live in MEMORY: a backend restart kills their worker threads
+    and browsers, but the database mirror keeps the last live status
+    ('running' / 'awaiting_manual_action') FOREVER. The UI then keeps
+    polling a zombie run that never finishes (resume/cancel answer 404
+    "not live any more"), which looks exactly like the run being stuck in
+    "waiting" — the user's only way out used to be restarting everything
+    again. Sweeping once at startup makes the history honest and the
+    user can start a fresh run right away.
+    """
+    try:
+        failed = db_service.fail_stale_history_sessions()
+        if failed:
+            logger.info(
+                "Marked %d interrupted run(s) as failed "
+                "(they died with the previous backend process).", failed)
+    except Exception as exc:  # noqa: BLE001 — startup must not die on this
+        logger.warning("Stale-run sweep failed: %s", exc)
 
 
 app = FastAPI(
@@ -192,14 +218,48 @@ def _run_in_background(url: str, session_id: str,
 # ---------------------------------------------------------------
 # Sequential queue (POST /applications/batch)
 #
-# Up to 10 URLs per batch; ONE worker thread processes them strictly
-# one after another. A queued run can be cancelled like any other —
+# Up to 10 URLs per batch. ACTIVE automation stays strictly one-at-a-time:
+# the worker waits until the current run is no longer automating before it
+# starts the next one. A queued run can be cancelled like any other —
 # the worker skips CANCELLED sessions when it reaches them.
+#
+# THE FIX (queue stuck on "waiting"): the worker used to run
+# _run_in_background SYNCHRONOUSLY, so a run paused in
+# ``awaiting_manual_action`` blocked the single worker thread for up to
+# MANUAL_PAUSE_TIMEOUT_SECONDS (900s by default!). Every run queued after
+# it stayed "Queued — waiting for earlier runs to finish" forever — new
+# runs only ever started again after a backend restart. A paused run
+# waits for the HUMAN, not the machine, so the queue now moves on as
+# soon as the current run is paused for manual action (or terminal).
 # ---------------------------------------------------------------
 
 _run_queue: "queue.Queue[tuple[str, str, str]]" = queue.Queue()
 _queue_worker_started = False
 _queue_worker_lock = threading.Lock()
+
+_QUEUE_POLL_S = 0.5  # how often the worker re-checks the current run
+
+
+def _wait_until_run_idle(session_id: str) -> None:
+    """Block the queue while ``session_id`` is ACTIVELY automating.
+
+    Returns as soon as the run is terminal OR paused in
+    ``awaiting_manual_action`` — at that point it needs the user's hands
+    (manual answers / final review), and holding back every other queued
+    run for the whole manual timeout was the "new run never starts, says
+    waiting" bug. Resuming the paused run later simply means two runs can
+    be alive at once; their browsers, displays and data are fully
+    independent.
+    """
+    while True:
+        try:
+            session = store.get_session(session_id)
+        except UnknownSessionError:
+            return  # gone (archived) — nothing to wait for
+        status = session["status"]
+        if status in TERMINAL_STATUSES or status == AWAITING_MANUAL_ACTION:
+            return
+        time.sleep(_QUEUE_POLL_S)
 
 
 def _queue_worker() -> None:
@@ -217,9 +277,17 @@ def _queue_worker() -> None:
                 status=RUNNING,
                 message="Run started from the queue.",
             )
-            # Runs synchronously here — the next queued session only
-            # starts when this one is done.
-            _run_in_background(url, session_id, user_id)
+            # Runs in its OWN thread; the worker waits below until this
+            # run stops actively automating — the next queued session
+            # only starts then (one active automation at a time).
+            thread = threading.Thread(
+                target=_run_in_background,
+                args=(url, session_id, user_id),
+                daemon=True,
+                name=f"application-{session_id}",
+            )
+            thread.start()
+            _wait_until_run_idle(session_id)
         finally:
             _run_queue.task_done()
 

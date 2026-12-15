@@ -19,8 +19,8 @@
  */
 
 import { useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
-import { api, browserStreamUrl, API_URL } from '../api'
+import { useMemo, useState, type CSSProperties } from 'react'
+import { ApiError, api, browserStreamUrl, API_URL } from '../api'
 import type { Run } from '../types'
 import { isTerminal } from '../types'
 
@@ -30,20 +30,41 @@ interface BrowserViewProps {
 
 const POLL_INTERVAL_MS = 3000
 
+/**
+ * Transient (backend restarting / network blip) vs permanent (4xx) poll
+ * failure — same policy as useRun. A single transient error used to stop
+ * the status polling FOREVER (retry: false + refetchInterval → false),
+ * leaving the panel stuck on "connecting…" while claiming it retries —
+ * the live view looked dead even though the run was fine.
+ */
+function isTransientError(error: unknown): boolean {
+  const status = error instanceof ApiError ? error.status : 0
+  return status === 0 || status >= 500
+}
+
 export default function BrowserView({ run }: BrowserViewProps) {
   const [expanded, setExpanded] = useState(true)
   const [reloadKey, setReloadKey] = useState(0)
 
   // Availability of a live stream — polled while the run is alive; the
   // stream comes up right after the run starts and ends when it finishes.
+  // Transient errors keep polling (the panel shows "reconnecting…");
+  // only permanent ones stop for good.
   const statusQuery = useQuery({
     queryKey: ['browser-status', run.id],
     queryFn: () => api.getBrowserStatus(run.id),
     refetchInterval: (query) => {
-      if (query.state.error) return false
-      return isTerminal(run.status) ? false : POLL_INTERVAL_MS
+      if (isTerminal(run.status)) return false
+      if (query.state.error && !isTransientError(query.state.error)) {
+        return false
+      }
+      return POLL_INTERVAL_MS
     },
-    retry: false,
+    retry: (failureCount, error) => {
+      if (!isTransientError(error)) return false
+      return failureCount < 3
+    },
+    retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 5000),
   })
 
   const info = statusQuery.data
@@ -82,6 +103,8 @@ export default function BrowserView({ run }: BrowserViewProps) {
   // Transient polling error (backend restarting, network blip) while the
   // run is alive: keep the panel visible with a connecting hint instead
   // of silently hiding it (the user otherwise thinks the share died).
+  // The polling itself now RETRIES (see above) — this really does come
+  // back on its own, it no longer just says so.
   if (statusQuery.isError && !isTerminal(run.status)) {
     return (
       <section className="card browser-card browser-unavailable">
@@ -146,7 +169,13 @@ export default function BrowserView({ run }: BrowserViewProps) {
       {expanded && (
         <div
           className="browser-frame"
-          style={{ aspectRatio: `${info.width} / ${info.height}` }}
+          // The stream's aspect ratio as a CSS VARIABLE (not an inline
+          // aspect-ratio): the default (stacked/mobile) layout uses it to
+          // keep the frame proportional, while the desktop layout — live
+          // view pinned to the right side — overrides it in index.css so
+          // the frame can fill the whole sticky column (a much bigger
+          // picture than the old small fixed-ratio box).
+          style={{ '--vnc-ratio': `${info.width} / ${info.height}` } as CSSProperties}
         >
           <iframe
             key={reloadKey}

@@ -434,12 +434,22 @@ class VncManager:
 
     def _spawn_x11vnc_locked(self, session_id: str, display: int,
                              port: int) -> _VncProcess:
+        # THE FIX (choppy/hanging scroll in the shared browser):
+        # ``-noxdamage`` forced x11vnc to POLL the whole screen for
+        # changes instead of reacting to X damage events — while the
+        # remote page scrolled, frames were missed and the stream felt
+        # like it hung between jumps. With X DAMAGE enabled (the
+        # default; the flag is kept explicit here) updates are
+        # event-driven: scrolling produces a steady, smooth frame rate at
+        # a fraction of the CPU. ``-defer 8`` pushes each finished frame
+        # out after at most 8ms instead of batching longer, which keeps
+        # the visual latency low during fast scrolling.
         return _VncProcess(
             ["x11vnc", "-display", f":{display}",
              "-rfbport", str(port),
              "-localhost", "-nopw",
              "-forever", "-shared",
-             "-noxdamage", "-wait", "5", "-defer", "10"],
+             "-xdamage", "-wait", "5", "-defer", "8"],
             f"x11vnc:{display}({session_id})",
         )
 
