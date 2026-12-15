@@ -41,6 +41,7 @@ _client_lock = threading.Lock()
 _cache_lock = threading.Lock()
 _last_probe_at = 0.0
 _last_probe_ok: bool | None = None
+_last_probe_error: str | None = None
 # One log per state change instead of one log per failed call.
 _announced_down = False
 
@@ -62,16 +63,43 @@ def describe_host() -> str:
     return OLLAMA_HOST or "http://127.0.0.1:11434"
 
 
-def _probe() -> bool:
-    """ONE real network check: is Ollama reachable AND the model pulled?"""
+def _probe() -> tuple[bool, str | None]:
+    """ONE real network check: is Ollama reachable AND the model pulled?
+
+    Returns ``(ok, human_readable_reason_if_not)`` — the reason tells
+    the user WHICH of the two failure modes it is (server down vs model
+    missing) instead of a raw stack trace.
+    """
     probe_client = ollama.Client(
         host=OLLAMA_HOST or "http://127.0.0.1:11434",
         timeout=PROBE_TIMEOUT_SECONDS,
     )
-    # show() fails both when the server is unreachable AND when the
-    # model is not pulled — exactly the two "local AI unavailable" cases.
-    probe_client.show(OLLAMA_MODEL)
-    return True
+    try:
+        # show() fails both when the server is unreachable AND when the
+        # model is not pulled — exactly the two "unavailable" cases.
+        probe_client.show(OLLAMA_MODEL)
+        return True, None
+    except Exception as exc:  # noqa: BLE001 — classified below
+        raw = f"{type(exc).__name__}: {exc}".strip()
+        lowered = raw.lower()
+        status = getattr(exc, "status_code", None)
+        if status == 404 or "not found" in lowered and "pull" not in lowered:
+            return False, (f"model '{OLLAMA_MODEL}' is not pulled yet — "
+                           "run: ollama pull " + OLLAMA_MODEL)
+        if "refused" in lowered or "connect" in lowered and "error" in lowered:
+            return False, ("connection refused — Ollama is not reachable at "
+                           f"{describe_host()}")
+        if "timeout" in lowered or "timed out" in lowered:
+            return False, ("connection timed out — a firewall is likely "
+                           f"blocking {describe_host()}")
+        return False, raw
+
+
+def last_error_detail() -> str | None:
+    """Why the last probe failed (None when it succeeded) — for the
+    health endpoint and user-facing messages."""
+    with _cache_lock:
+        return _last_probe_error
 
 
 def is_available(logger=None) -> bool:
@@ -82,22 +110,19 @@ def is_available(logger=None) -> bool:
     log. Pass a logger to get exactly ONE warning when the model goes
     away and ONE info when it comes back.
     """
-    global _last_probe_at, _last_probe_ok, _announced_down
+    global _last_probe_at, _last_probe_ok, _last_probe_error, _announced_down
 
     with _cache_lock:
         fresh = (time.monotonic() - _last_probe_at) < CACHE_TTL_SECONDS
         if fresh and _last_probe_ok is not None:
             return _last_probe_ok
 
-    try:
-        ok = _probe()
-        error = None
-    except Exception as exc:  # noqa: BLE001 — any failure = unavailable
-        ok, error = False, exc
+    ok, reason = _probe()
 
     with _cache_lock:
         _last_probe_at = time.monotonic()
         _last_probe_ok = ok
+        _last_probe_error = reason
         was_down = _announced_down
         _announced_down = not ok
 
@@ -108,7 +133,6 @@ def is_available(logger=None) -> bool:
             logger.warning(
                 "Local AI model %s is unavailable (%s). AI-assisted steps "
                 "(eligibility, field matching, resume parsing) are skipped — "
-                "runs continue with the rule-based mapping. Start Ollama and "
-                "pull the model at %s to enable them.",
-                OLLAMA_MODEL, error, describe_host())
+                "runs continue with the rule-based mapping.",
+                OLLAMA_MODEL, reason)
     return ok

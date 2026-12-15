@@ -750,6 +750,15 @@ body {
   font-family: var(--font);
 }
 
+/* NEW — red state for the local-AI chip when Ollama is unreachable;
+   the full reason (probe error + host-side fix) is in the tooltip. */
+.chip-error {
+  color: #ffb4a8;
+  border-color: rgba(255, 99, 71, 0.6);
+  background: rgba(255, 99, 71, 0.08);
+  cursor: help;
+}
+
 .panel-stack {
   display: flex;
   flex-direction: column;

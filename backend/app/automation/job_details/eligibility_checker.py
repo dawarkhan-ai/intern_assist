@@ -13,7 +13,8 @@ import json
 # CHANGED: shared Ollama client + cached availability probe — a down
 # model is detected in seconds (short probe timeout) and logged ONCE
 # instead of hanging for the full request timeout on every run.
-from app.core.ollama_status import get_client, is_available
+from app.core.ollama_status import get_client, is_available, \
+    last_error_detail
 
 from app.core.config import SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE
 
@@ -98,9 +99,12 @@ CANDIDATE PROFILE:
         # with the same advisory result instead of waiting for a
         # timeout.
         if not is_available(logger):
+            why = (last_error_detail()
+                   or f"not reachable at the configured OLLAMA_HOST")
             return {
                 "eligible": True,
-                "reason": "Eligibility check skipped: local AI model unavailable.",
+                "reason": f"Eligibility check skipped: local AI unavailable "
+                          f"({why}).",
                 "matching_score": None,
                 "skipped": True,
             }
@@ -161,12 +165,17 @@ CANDIDATE PROFILE:
             # instead of failing the whole run. Logged loudly on purpose.
             logger.warning(
                 "Eligibility check skipped (%s) — continuing WITHOUT the "
-                "eligibility gate. Start Ollama and pull %s to enable it.",
-                e, model,
+                "eligibility gate.", e,
             )
+            # CHANGED: the stored verdict now says WHY (exact probe
+            # reason), so "AI eligibility evaluations" in the UI shows
+            # the real cause instead of a generic "unavailable".
+            why = (last_error_detail()
+                   or f"{type(e).__name__}: {e}")
             return {
                 "eligible": True,
-                "reason": "Eligibility check skipped: local AI model unavailable.",
+                "reason": f"Eligibility check skipped: local AI unavailable "
+                          f"({why}).",
                 "matching_score": None,
                 "skipped": True,
             }

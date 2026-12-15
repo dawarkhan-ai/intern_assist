@@ -153,8 +153,20 @@ export default function App() {
             </span>
           )}
           {health && (
-            <span className="chip" title="Local AI model (Ollama)">
-              {health.ollama_model}
+            <span
+              className={`chip${health.ollama && !health.ollama.startsWith('reachable') ? ' chip-error' : ''}`}
+              title={
+                health.ollama && !health.ollama.startsWith('reachable')
+                  ? `Local AI (Ollama ${health.ollama_model}) unavailable: ${health.ollama}`
+                  : `Local AI (Ollama ${health.ollama_model}): ${health.ollama ?? 'checking…'}`
+              }
+            >
+              AI:{' '}
+              {health.ollama
+                ? health.ollama.startsWith('reachable')
+                  ? 'ready'
+                  : 'unavailable'
+                : health.ollama_model}
             </span>
           )}
           {user ? (

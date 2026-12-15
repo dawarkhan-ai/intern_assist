@@ -62,6 +62,8 @@ from app.core.config import (
     PORT,
 )
 from app.core.logging_utils import get_logger, setup_logging
+# NEW — shared Ollama status (cached probe) for the health endpoint.
+from app.core import ollama_status
 from app.core.security import get_current_user
 from app.db import engine as database
 from app.db import repository as db_service
@@ -307,10 +309,21 @@ def _ensure_queue_worker() -> None:
 # ---------------------------------------------------------------
 @app.get("/health")
 def health():
+    # NEW — real local-AI status: the cached probe (at most one real
+    # network check per minute) says whether Ollama is actually
+    # reachable and the model pulled, and WHY not when it is not. The
+    # frontend header chip shows this so "local AI unavailable" is
+    # immediately diagnosable instead of a mystery.
+    ollama_ok = ollama_status.is_available()
+    ollama_status_value = (
+        "reachable" if ollama_ok
+        else f"unavailable ({ollama_status.last_error_detail()})"
+    )
     return {
         "status": "ok",
         "app": APP_NAME,
         "ollama_model": OLLAMA_MODEL,
+        "ollama": ollama_status_value,
         "headless_browser": HEADLESS_BROWSER,
         "max_application_pages": MAX_APPLICATION_PAGES,
         "manual_pause_timeout_seconds": MANUAL_PAUSE_TIMEOUT_SECONDS,

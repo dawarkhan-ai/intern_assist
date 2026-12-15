@@ -31,6 +31,15 @@ services:
       REMOTE_BROWSER_CONTROL: "true"
       NOVNC_STATIC_DIR: /usr/share/novnc
 
+    # NEW — guarantees host.docker.internal resolves on ANY Docker
+    # engine (Linux, WSL2 without Docker Desktop). Docker Desktop
+    # already defines it, so this is harmless there. NOTE: it only
+    # helps if the HOST-side Ollama listens on all interfaces —
+    # on Windows: Ollama Settings → "Expose Ollama to the network"
+    # (OLLAMA_HOST=0.0.0.0), then restart Ollama.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
     shm_size: "2gb"
 
     restart: unless-stopped

@@ -20,7 +20,8 @@ import re
 import ollama  # noqa: F401 — kept for backward-compat imports elsewhere
 
 from app.core.config import OLLAMA_MODEL
-from app.core.ollama_status import describe_host, get_client, is_available
+from app.core.ollama_status import describe_host, get_client, is_available, \
+    last_error_detail
 from app.core.logging_utils import get_logger
 
 logger = get_logger(__name__)
@@ -348,12 +349,19 @@ def parse_resume(content: bytes, model: str | None = None) -> dict:
 
     try:
         # CHANGED: fast cached probe — when the local AI is down the
-        # parse fails in seconds with a clear, host-aware message
-        # instead of hanging on a full request timeout.
+        # parse fails in seconds with a clear, ACTIONABLE message
+        # (exact reason + the host-side fix) instead of hanging on a
+        # full request timeout.
         if not is_available(logger):
+            why = last_error_detail() or f"not reachable at {describe_host()}"
             raise RuntimeError(
-                f"Ollama is not reachable at {describe_host()} — start it "
-                f"and pull {model}.")
+                f"{why}. HOST-SIDE FIX: 1) on the host, make sure Ollama is "
+                "running and exposed to the network — Windows Ollama app: "
+                "Settings → 'Expose Ollama to the network' (OLLAMA_HOST="
+                "0.0.0.0), CLI: set OLLAMA_HOST=0.0.0.0 and restart Ollama; "
+                "2) pull the model: ollama pull " + model + "; 3) test it in "
+                "the host browser: http://localhost:11434 should say "
+                "'Ollama is running'.")
         client = get_client()
         response = client.chat(
             model=model,

@@ -53,6 +53,8 @@ export interface HealthResponse {
   status: string
   app: string
   ollama_model: string
+  /** NEW — "reachable" | "unavailable (reason)" from the cached probe. */
+  ollama?: string
   headless_browser: boolean
   max_application_pages: number
   manual_pause_timeout_seconds: number
