@@ -2,7 +2,13 @@ import json
 import logging
 import re
 
-import ollama
+# CHANGED: use the shared Ollama client from app.core.ollama_status —
+# the bare ``ollama.chat()`` helper ignored the configured OLLAMA_HOST
+# and always probed 127.0.0.1:11434 (nothing there inside Docker), so
+# every field looked like "local AI unavailable". The shared module
+# also caches the availability probe so a down model is logged ONCE
+# instead of once per field.
+from app.core.ollama_status import get_client, is_available
 
 logger = logging.getLogger("autofill")
 
@@ -447,7 +453,17 @@ def ai_map(remaining_fields, resume_data, candidate_profile,
 
             }
 
-            prompt = f"""
+            # CHANGED: one cached availability check (at most one real
+            # probe per minute) — when the model is down this skips the
+            # LLM step instantly with a single warning in the log
+            # instead of a failed call (and a full timeout) per field.
+            if not is_available(logger):
+
+                value = None
+
+            else:
+
+                prompt = f"""
 You are a website application form field matching assistant.
 
 TASK:
@@ -480,50 +496,50 @@ OUTPUT:
 {{"value": null}}
 """
 
-            try:
+                try:
 
-                response = ollama.chat(
+                    response = get_client().chat(
 
-                    model=model,
+                        model=model,
 
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": prompt
+                        messages=[
+                            {
+                                "role": "user",
+                                "content": prompt
+                            }
+                        ],
+
+                        format="json",
+
+                        options={
+                            "temperature": 0,
+                            "num_ctx": 16384,
+                            "num_predict": 256
                         }
-                    ],
 
-                    format="json",
+                    )
 
-                    options={
-                        "temperature": 0,
-                        "num_ctx": 16384,
-                        "num_predict": 256
-                    }
+                    content = response["message"]["content"]
 
-                )
+                    result = json.loads(content)
 
-                content = response["message"]["content"]
+                    value = result.get("value")
 
-                result = json.loads(content)
+                    if not is_empty(value):
+                        value_source = "llm"
 
-                value = result.get("value")
+                    else:
+                        value = None
 
-                if not is_empty(value):
-                    value_source = "llm"
+                except Exception as e:
 
-                else:
+                    logger.warning("AI model error on '%s': %s", label, e)
+
                     value = None
 
-            except Exception as e:
-
-                logger.warning("AI model error on '%s': %s", label, e)
-
-                value = None
-
-        # ======================================
-        # 13. DROPDOWN VALIDATION
-        # ======================================
+            # ======================================
+            # 13. DROPDOWN VALIDATION
+            # ======================================
 
         options = field.get("options", [])
 

@@ -1,24 +1,17 @@
 import { isWaiting } from '../types'
 import type { Run } from '../types'
 
-interface WaitingBannerProps {
-  run: Run
-  isResuming: boolean
-  error: Error | null
-  onResume: () => void
-}
-
 /**
- * Shown only while the run is blocked on manual work: the reason from the
- * backend (session["last_message"]) plus the Resume action that maps to
- * POST /applications/{id}/resume.
+ * Shown only while the run is blocked on manual work: the reason from
+ * the backend (session["last_message"]).
+ *
+ * CHANGED — the manual "Resume run" button was removed. The backend's
+ * auto-continue watcher (app/services/interaction_watch.py) detects the
+ * Next/Submit-style click (or the page change) in the shared browser by
+ * itself and resumes the run, so no manual fallback button is needed
+ * here any more.
  */
-export default function WaitingBanner({
-  run,
-  isResuming,
-  error,
-  onResume,
-}: WaitingBannerProps) {
+export default function WaitingBanner({ run }: { run: Run }) {
   if (!isWaiting(run.status)) return null
 
   return (
@@ -31,22 +24,9 @@ export default function WaitingBanner({
         <p>{run.last_message}</p>
         <p className="waiting-hint">
           Do the work directly in the shared browser on the right — when you
-          click Next or Submit there, the run continues by itself. The
-          button below is only the manual fallback.
+          click Next or Submit there, the run continues by itself.
         </p>
-        {error && (
-          <p className="field-error" role="alert">
-            {error.message}
-          </p>
-        )}
       </div>
-      <button
-        className="btn btn-primary"
-        onClick={onResume}
-        disabled={isResuming}
-      >
-        {isResuming ? 'Resuming…' : 'Resume run'}
-      </button>
     </section>
   )
 }

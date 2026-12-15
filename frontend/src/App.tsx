@@ -23,7 +23,6 @@ export default function App() {
     isLoading,
     pollError,
     health,
-    resume,
     cancel,
     dismiss,
     setRunId,
@@ -281,12 +280,7 @@ export default function App() {
 
               {run && (
                 <>
-                  <WaitingBanner
-                    run={run}
-                    isResuming={resume.isPending}
-                    error={resume.error}
-                    onResume={() => resume.mutate()}
-                  />
+                  <WaitingBanner run={run} />
                   <StatusCard
                     run={run}
                     isCancelling={cancel.isPending}

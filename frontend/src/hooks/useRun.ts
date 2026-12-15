@@ -2,7 +2,10 @@
  * One hook drives the whole page:
  *  - polls GET /applications/{id} every 2s while the run is alive
  *    (polling stops once the status is terminal)
- *  - exposes start / resume / cancel mutations
+ *  - exposes start / cancel mutations (CHANGED — the resume mutation
+ *    was removed together with the manual Resume button: the backend's
+ *    auto-continue watcher resumes the run when the user acts in the
+ *    shared browser)
  *  - remembers the active run id in localStorage, so refreshing the
  *    page reattaches to the run still going in the Chrome window
  *
@@ -98,16 +101,6 @@ export function useRun() {
     },
   })
 
-  const resumeMutation = useMutation({
-    mutationFn: () => {
-      if (runId === null) throw new Error('No active run')
-      return api.resumeRun(runId)
-    },
-    onSuccess: (data) => {
-      if (runId !== null) queryClient.setQueryData(['run', runId], data)
-    },
-  })
-
   const cancelMutation = useMutation({
     mutationFn: () => {
       if (runId === null) throw new Error('No active run')
@@ -122,9 +115,8 @@ export function useRun() {
   const dismiss = useCallback(() => {
     setRunId(null)
     startMutation.reset()
-    resumeMutation.reset()
     cancelMutation.reset()
-  }, [startMutation, resumeMutation, cancelMutation])
+  }, [startMutation, cancelMutation])
 
   return {
     runId,
@@ -134,7 +126,6 @@ export function useRun() {
     pollError: runQuery.error as Error | null,
     health: healthQuery.data,
     start: startMutation,
-    resume: resumeMutation,
     cancel: cancelMutation,
     dismiss,
     /** NEW — used by the History tab to reattach to a stored session. */

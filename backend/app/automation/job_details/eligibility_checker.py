@@ -8,10 +8,14 @@ eligible" because ``result["eligible"]`` is False in that case; only the
 reason/score are no longer dropped.
 """
 
-import ollama
 import json
 
-from app.core.config import OLLAMA_HOST, OLLAMA_TIMEOUT_SECONDS, SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE
+# CHANGED: shared Ollama client + cached availability probe — a down
+# model is detected in seconds (short probe timeout) and logged ONCE
+# instead of hanging for the full request timeout on every run.
+from app.core.ollama_status import get_client, is_available
+
+from app.core.config import SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE
 
 
 def check_eligibility(web_data, resume_data, candidate_profile, logger,
@@ -89,7 +93,18 @@ CANDIDATE PROFILE:
 """
 
     try:
-        client = ollama.Client(host=OLLAMA_HOST, timeout=OLLAMA_TIMEOUT_SECONDS)
+        # CHANGED: fast cached probe first — if the local AI is down
+        # (or the model is not pulled) the gate is skipped immediately
+        # with the same advisory result instead of waiting for a
+        # timeout.
+        if not is_available(logger):
+            return {
+                "eligible": True,
+                "reason": "Eligibility check skipped: local AI model unavailable.",
+                "matching_score": None,
+                "skipped": True,
+            }
+        client = get_client()
         response = client.chat(
             model=model,
             messages=[

@@ -134,9 +134,10 @@ export const api = {
   /** GET /applications/{id} — one run with its full progress log. */
   getRun: (id: string) => request<RunResponse>(`/applications/${id}`),
 
-  /** POST /applications/{id}/resume — continue after manual work. */
-  resumeRun: (id: string) =>
-    request<RunResponse>(`/applications/${id}/resume`, { method: 'POST' }),
+  // CHANGED — `resumeRun` (POST /applications/{id}/resume) was removed
+  // with the manual Resume button: the backend's auto-continue watcher
+  // (interaction_watch.py) resumes the run by itself when the user
+  // clicks Next/Submit in the shared browser.
 
   /** POST /applications/{id}/cancel — abort a run. */
   cancelRun: (id: string) =>

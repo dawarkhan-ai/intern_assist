@@ -358,7 +358,7 @@ export function rebalanceSections(
   const edu: EducationItem[] = []
 
   for (const row of experience) {
-    const raw = row as Record<string, unknown>
+    const raw = row as unknown as Record<string, unknown>
     if (!looksLikeExperience(raw) && looksLikeProject(raw)) {
       // Rescue the technologies from any known tech key; a tech-named
       // "company" (model put the stack in the employer field) too.
@@ -379,7 +379,7 @@ export function rebalanceSections(
   }
 
   for (const row of projects) {
-    const raw = row as Record<string, unknown>
+    const raw = row as unknown as Record<string, unknown>
     if (looksLikeExperience(raw) && !looksLikeProject(raw)) {
       exp.push({
         role: asText(raw.role ?? raw.title ?? raw.position ?? raw.name),
@@ -393,7 +393,7 @@ export function rebalanceSections(
   }
 
   for (const row of education) {
-    const raw = row as Record<string, unknown>
+    const raw = row as unknown as Record<string, unknown>
     const institution = asText(raw.institution ?? raw.school ?? raw.university ?? raw.college)
     const degree = asText(raw.degree ?? raw.qualification)
     if (looksLikeExperience(raw) && !(institution && (degree || asText(raw.year)))) {

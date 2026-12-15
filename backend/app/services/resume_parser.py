@@ -17,9 +17,10 @@ the text and re-parsing stays possible.
 import json
 import re
 
-import ollama
+import ollama  # noqa: F401 — kept for backward-compat imports elsewhere
 
-from app.core.config import OLLAMA_HOST, OLLAMA_MODEL
+from app.core.config import OLLAMA_MODEL
+from app.core.ollama_status import describe_host, get_client, is_available
 from app.core.logging_utils import get_logger
 
 logger = get_logger(__name__)
@@ -346,7 +347,14 @@ def parse_resume(content: bytes, model: str | None = None) -> dict:
     out["raw_text"] = raw_text
 
     try:
-        client = ollama.Client(host=OLLAMA_HOST, timeout=120)
+        # CHANGED: fast cached probe — when the local AI is down the
+        # parse fails in seconds with a clear, host-aware message
+        # instead of hanging on a full request timeout.
+        if not is_available(logger):
+            raise RuntimeError(
+                f"Ollama is not reachable at {describe_host()} — start it "
+                f"and pull {model}.")
+        client = get_client()
         response = client.chat(
             model=model,
             messages=[{"role": "user",
