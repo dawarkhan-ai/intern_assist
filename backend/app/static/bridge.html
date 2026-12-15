@@ -23,9 +23,9 @@
     path    WebSocket path including ?token=…
     resize  scale (default) | remote | off
     scrollspeed  wheel speed factor for the remote view, 0.1–1
-                 (default 0.5 = half speed — the shared browser is
-                 smaller than a real screen, but the mouse wheel /
-                 touchpad still runs at full laptop speed)
+                 (default 0.4 = 40% of native speed — the shared
+                 browser is smaller than a real screen, but the mouse
+                 wheel / touchpad still runs at full laptop speed)
 -->
 <html>
 <head>
@@ -106,14 +106,14 @@
     //
     // HOW: this capture-phase listener catches every REAL wheel event
     // before noVNC's canvas handler sees it and re-dispatches the same
-    // event with the delta multiplied by `scrollspeed` (0.5 = half).
-    // noVNC's own accumulator then needs twice the wheel travel per
+    // event with the delta multiplied by `scrollspeed` (0.4 = 40% of
+    // native speed, i.e. 60% slower). noVNC's own accumulator then needs twice the wheel travel per
     // remote step — smooth, fine-grained scrolling. Synthetic events
     // (isTrusted === false) pass through untouched, so the re-dispatch
     // is never intercepted twice.
     // ------------------------------------------------------------------
     const scrollSpeed = Math.min(1, Math.max(0.1,
-        parseFloat(params.get('scrollspeed') || '') || 0.5));
+        parseFloat(params.get('scrollspeed') || '') || 0.4));
 
     document.addEventListener('wheel', (ev) => {
       if (!ev.isTrusted) return;   // our scaled re-dispatch — let noVNC take it

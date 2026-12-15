@@ -40,12 +40,14 @@ CHANGED (browser lifecycle — the three long-standing browser bugs):
 
 import json
 import os
+import socket
 
 from playwright.sync_api import sync_playwright
 
 from app.db import repository as db_service
 from app.services import storage
 from app.core.config import (
+    AUTO_CONTINUE_SHARED_BROWSER,
     HEADLESS_BROWSER,
     MANUAL_PAUSE_TIMEOUT_SECONDS,
     MAX_APPLICATION_PAGES,
@@ -53,6 +55,7 @@ from app.core.config import (
     REMOTE_BROWSER_CONTROL,
 )
 from app.core.logging_utils import get_logger
+from app.services.interaction_watch import ManualActionWatcher
 from app.services.session_store import (
     AWAITING_MANUAL_ACTION,
     CANCELLED,
@@ -105,17 +108,44 @@ _BROWSER_LAUNCH_ARGS = [
 ]
 
 
-def _make_interact_cb(session_id: str):
+def _pick_free_port() -> int | None:
+    """A free localhost port for Chrome's remote-debugging CDP endpoint
+    (used by the auto-continue watcher). Best-effort — None means "no
+    watcher", the run then simply uses the manual Resume button."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+    except OSError:
+        return None
+
+
+def _make_interact_cb(session_id: str, cdp_port: int | None):
     """Build the callback handed to run_application_flow: the pause is
     recorded on the session and the runner thread waits for the user to
     resume (or cancel) it through the API.
+
+    NEW — auto-continue: with a CDP port, a ManualActionWatcher observes
+    the shared browser during the pause. When the user's Next/Submit
+    click (or the form page changing) is detected, the watcher resumes
+    the session by itself — pressing Resume is only the manual fallback.
+    A false trigger is harmless: the flow re-scrapes the current page
+    and pauses again if the work is not actually done.
     """
     def interact(message: str) -> None:
         store.pause_for_manual_action(session_id, message)
         logger.info("Manual action needed (session %s): %s", session_id, message)
-        outcome = store.wait_for_resume(
-            session_id, timeout=MANUAL_PAUSE_TIMEOUT_SECONDS
-        )
+        watcher = None
+        if cdp_port is not None:
+            watcher = ManualActionWatcher(session_id, cdp_port)
+            watcher.start()
+        try:
+            outcome = store.wait_for_resume(
+                session_id, timeout=MANUAL_PAUSE_TIMEOUT_SECONDS
+            )
+        finally:
+            if watcher is not None:
+                watcher.stop()
         if outcome == CANCELLED:
             raise ApplicationCancelled("Cancelled by user.")
         if outcome == TIMEOUT:
@@ -213,8 +243,14 @@ def run_job_application(url: str, session_id: str | None = None,
                              message="Starting browser…")
 
     interact_cb = None
+    # NEW — auto-continue: launch Chrome with a private CDP endpoint so
+    # the ManualActionWatcher can observe the shared browser during
+    # manual pauses (None when the feature is off → manual Resume only).
+    cdp_port = None
+    if session_id and AUTO_CONTINUE_SHARED_BROWSER:
+        cdp_port = _pick_free_port()
     if session_id:
-        interact_cb = _make_interact_cb(session_id)
+        interact_cb = _make_interact_cb(session_id, cdp_port)
 
     summary = {"url": url, "eligible": None, "pages_filled": 0,
                "final_review": False}
@@ -274,6 +310,11 @@ def run_job_application(url: str, session_id: str | None = None,
             # share is up the browser MUST be headed, whatever
             # HEADLESS_BROWSER says.
             headed = HEADLESS_BROWSER is False or vnc_handle is not None
+            # Per-run launch args: the base flags plus the watcher's CDP
+            # endpoint (localhost-only, inside the run's own browser).
+            launch_args = list(_BROWSER_LAUNCH_ARGS)
+            if cdp_port is not None:
+                launch_args.append(f"--remote-debugging-port={cdp_port}")
             try:
                 # 1. Setup — visible Chrome window: the user has to complete
                 #    manual fields and click the final Submit themselves.
@@ -286,14 +327,14 @@ def run_job_application(url: str, session_id: str | None = None,
                     browser = p.chromium.launch(
                         channel="chrome",
                         headless=headed is False,
-                        args=_BROWSER_LAUNCH_ARGS,
+                        args=launch_args,
                         env=launch_env,
                     )
                     logger.info("Browser: Google Chrome.")
                 except Exception:
                     browser = p.chromium.launch(
                         headless=headed is False,
-                        args=_BROWSER_LAUNCH_ARGS,
+                        args=launch_args,
                         env=launch_env,
                     )
                     logger.info(

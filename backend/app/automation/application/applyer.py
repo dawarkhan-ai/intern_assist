@@ -71,19 +71,31 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
         loop fell back to the listing page and the first application
         page never got filled. Identify the form tab by identity with
         the LISTING page (never fill there again), not by URL diffing.
+
+        NEW: CLOSED tabs are skipped, and None is returned when the
+        current page is closed too — a form tab that disappears mid-flow
+        usually means the portal closed it right after the final Submit.
         """
+        def _alive(pg):
+            try:
+                return pg is not None and not pg.is_closed()
+            except Exception:  # noqa: BLE001 — page object already gone
+                return False
+
         if context is None:
-            return page
+            return page if _alive(page) else None
         try:
             pages = context.pages
         except Exception:  # noqa: BLE001
-            return page
+            return page if _alive(page) else None
         if len(pages) < 2:
-            return page
+            return page if _alive(page) else None
         # The form page is the newest non-blank tab that is NOT the
         # original listing page (it stays open behind the form).
         for candidate in reversed(pages):
             if candidate is listing_page:
+                continue
+            if not _alive(candidate):
                 continue
             url = (candidate.url or "").strip()
             if not url or url.startswith("about:"):
@@ -91,13 +103,36 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
             if candidate is not page:
                 logger.info("Form moved to another tab — following: %s", url)
             return candidate
-        return page
+        return page if _alive(page) else None
+
+    # NEW — has any page of this flow shown a form so far? Used to tell
+    # "the form disappeared" (the usual post-Submit confirmation, which
+    # should FINISH the run) from "there was never a form here" (the
+    # old behaviour — pause for the user to look at the page).
+    saw_form = False
 
     for page_no in range(1, max_pages + 1):
         logger.info("=========== PAGE %d/%d ===========", page_no, max_pages)
         try:
             # 0. Follow the form into a new tab when it moved there.
             page = _current_form_page()
+
+            if page is None:
+                # Every tab of the application window is gone. Mid-flow
+                # that means the portal closed the form — typically right
+                # after the user clicked Submit in the shared browser.
+                # Treat it as submitted instead of pausing forever on a
+                # page that no longer exists.
+                if saw_form:
+                    logger.info(
+                        "Application tab closed after the form — treating "
+                        "the application as submitted.")
+                    return True
+                _pause(
+                    "The application tab was closed. Open the form again "
+                    "in the browser, then press Enter..."
+                )
+                continue
 
             # 1. Scrape + parse
             scraped_output = app_scrap(page)
@@ -108,11 +143,32 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
                 parsed_output["buttons"]["next"]
                 or parsed_output["buttons"]["submit"]
             ):
+                # NEW — a form we already worked on, and now it is gone
+                # with no Next/Submit left: the regular shape of a
+                # post-Submit confirmation page. Give a still-loading
+                # page one re-check, then FINISH the run — pausing here
+                # again would ask the user to "press Resume" for an
+                # application they already submitted.
+                if saw_form:
+                    try:
+                        page.wait_for_timeout(3000)
+                        parsed_output = app_parse(app_scrap(page))
+                    except Exception:  # noqa: BLE001 — page may navigate
+                        pass
+                    if not parsed_output.get("form_found") and not (
+                        parsed_output["buttons"]["next"]
+                        or parsed_output["buttons"]["submit"]
+                    ):
+                        logger.info(
+                            "Form and Next/Submit buttons are gone — the "
+                            "application looks submitted. Finishing.")
+                        return True
                 _pause(
                     "No form or Next/Submit button found on this page. "
                     "Check it manually, then press Enter (abort: Ctrl+C)..."
                 )
                 continue
+            saw_form = True
 
             # 2. Field matching — rule_map first, AI mapper for the rest.
             rule_output, remaining_parsed_output = rule_map(

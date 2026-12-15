@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { API_URL } from './api'
+import { useEffect, useRef, useState } from 'react'
+import { API_URL, api } from './api'
 import { useAuth } from './useAuth'
 import { useRun } from './hooks/useRun'
 import { isTerminal } from './types'
@@ -43,6 +43,52 @@ export default function App() {
   useEffect(() => {
     if (liveRun === null) setFocusLive(false)
   }, [liveRun])
+
+  // QUEUE — the session ids of the batch currently in flight. Owned
+  // here (StartForm only displays it) so the app can auto-advance:
+  // when the current run finishes, the next still-alive queue session
+  // opens by itself; when the LAST one finishes the UI resets to the
+  // clean start state.
+  const [queueIds, setQueueIds] = useState<string[]>([])
+  const advanceHandledRef = useRef<string | null>(null)
+  const activeRunId = run?.id ?? null
+  const activeRunStatus = run?.status ?? null
+  useEffect(() => {
+    if (queueIds.length === 0 || activeRunId === null) return
+    if (activeRunStatus === null || !isTerminal(activeRunStatus)) return
+    // One advance per finished run (the effect re-runs on every poll).
+    if (advanceHandledRef.current === activeRunId) return
+    advanceHandledRef.current = activeRunId
+
+    // Small delay so the user actually sees the final status before
+    // the view switches (or the UI resets).
+    const timer = window.setTimeout(() => {
+      ;(async () => {
+        try {
+          const list = await api.listSessions()
+          const next = queueIds
+            .filter((id) => id !== activeRunId)
+            .find((id) => {
+              const session = list.sessions.find((s) => s.id === id)
+              return session !== undefined && !isTerminal(session.status)
+            })
+          if (next !== undefined) {
+            // The backend has already moved the queue on — follow it.
+            setRunId(next)
+          } else {
+            // Last element of the queue finished → clean, fresh UI.
+            setQueueIds([])
+            dismiss()
+          }
+        } catch {
+          // Backend blip — the queue list below still lets the user
+          // open the next run by hand.
+        }
+      })()
+    }, 2000)
+    return () => window.clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRunId, activeRunStatus, queueIds, dismiss, setRunId])
 
   // Still validating the stored token at startup — avoid flashing the login.
   if (isInitializing && !user && !isGuest) {
@@ -196,6 +242,8 @@ export default function App() {
             <>
               <StartForm
                 onOpenRun={(sessionId) => setRunId(sessionId)}
+                queueIds={queueIds}
+                onQueueStart={(ids) => setQueueIds(ids)}
                 requiresLogin={!user}
               />
 

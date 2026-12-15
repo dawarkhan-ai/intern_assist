@@ -30,8 +30,9 @@ export default function WaitingBanner({
         <strong>The run is waiting for you</strong>
         <p>{run.last_message}</p>
         <p className="waiting-hint">
-          Do the work in the Chrome window, then resume. The run aborts if
-          left waiting too long.
+          Do the work directly in the shared browser on the right — when you
+          click Next or Submit there, the run continues by itself. The
+          button below is only the manual fallback.
         </p>
         {error && (
           <p className="field-error" role="alert">

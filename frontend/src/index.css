@@ -117,20 +117,51 @@ body {
     min-width: 0;
   }
 
-  .main-right .browser-card {
-    flex: 1;
-    min-height: 0;
-    /* squeeze the chrome around the frame — every pixel goes to the
-       stream */
-    gap: 0.35rem;
+  /* MAX HEIGHT + NO GAPS + NO TEXT: the card is exactly as wide as
+     the remote screen needs at FULL column height — its width is
+     capped through the stream's own aspect ratio (--vnc-ratio, set
+     inline on the card by BrowserView). The shared browser fills the
+     card EDGE-TO-EDGE (no padding, no border, no gap) and the only
+     chrome left is a slim 2.2rem controls row with the two buttons. */
+  .main-right .browser-card:not(.browser-unavailable) {
+    height: 100%;
+    /* full column (100vh - 1.2rem) minus the 2.2rem controls row */
+    width: min(100%, calc(var(--vnc-ratio, 1280 / 800) * (100vh - 3.4rem)));
+    margin-inline: auto;
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
   }
 
-  /* The stream frame fills the whole sticky column — much bigger than
-     the old small fixed-ratio box squeezed into the left column. */
+  /* "Hide" pressed → the card collapses to just the controls row
+     instead of staying a tall empty box. */
+  .main-right .browser-card.browser-collapsed {
+    height: auto;
+    width: auto;
+  }
+
+  /* Slim controls row — fixed 2.2rem so it matches the width calc
+     above; only the two small buttons, nothing else. */
+  .main-right .browser-head {
+    height: 2.2rem;
+    padding: 0 0.5rem;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+  }
+
+  .main-right .browser-head .btn {
+    padding: 0.15rem 0.55rem;
+  }
+
+  /* The stream frame fills the whole card — edge-to-edge, full
+     height. */
   .main-right .browser-frame {
     aspect-ratio: auto;
     flex: 1;
-    min-height: 320px;
+    min-height: 0;
+    width: 100%;
+    border: 0;
+    border-radius: 0;
   }
 }
 
@@ -193,6 +224,9 @@ body {
   display: flex;
   gap: 0.5rem;
   align-items: center;
+  /* The head holds ONLY the actions now (title/chip/hint removed for
+     maximum stream area) — keep them right-aligned in every layout. */
+  margin-left: auto;
 }
 
 .browser-hint {

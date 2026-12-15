@@ -231,6 +231,29 @@ class SessionStore:
             message="Resumed by user — continuing the application flow.",
         )
 
+    def auto_resume_session(self, session_id: str) -> dict:
+        """NEW — resume because the user's action was DETECTED in the
+        shared browser (a Next/Submit-style click or the form page
+        changing — see app/services/interaction_watch.py). Behaves like
+        resume_session() but says so in the progress log, so the user
+        understands why the run moved on without pressing Resume."""
+        with self._lock:
+            if session_id not in self._sessions:
+                raise UnknownSessionError(session_id)
+            if self._sessions[session_id]["status"] != AWAITING_MANUAL_ACTION:
+                raise ValueError(
+                    f"Session {session_id} is not awaiting manual action "
+                    f"(status: {self._sessions[session_id]['status']})"
+                )
+            self._outcomes[session_id] = RESUMED
+            self._resume_events[session_id].set()
+        return self.update_session(
+            session_id,
+            status=RUNNING,
+            message=("Continuing automatically — your action in the "
+                     "shared browser was detected."),
+        )
+
     def cancel_session(self, session_id: str) -> dict:
         """Cancel a running or paused session. The runner thread wakes up,
         sees CANCELLED and aborts; terminal sessions are left untouched."""

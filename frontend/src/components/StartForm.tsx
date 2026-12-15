@@ -16,6 +16,13 @@ const MAX_URLS = 10
 interface StartFormProps {
   /** Open a session in the detailed live view (StatusCard + logs). */
   onOpenRun: (sessionId: string) => void
+  /** NEW — the ids of the current queue's sessions. The list is OWNED
+   *  by App (it needs it to auto-advance to the next queue item when
+   *  the current one finishes, and to reset the UI when the queue is
+   *  done); this panel only displays it. */
+  queueIds: string[]
+  /** NEW — a batch was submitted: remember its session ids in App. */
+  onQueueStart: (ids: string[]) => void
   /** true when the visitor is not logged in — runs belong to a user
    *  account now (they read that user's profile/resume), so the queue
    *  is disabled and a log-in notice is shown. */
@@ -30,10 +37,9 @@ function shortUrl(url: string): string {
   }
 }
 
-export default function StartForm({ onOpenRun, requiresLogin = false }: StartFormProps) {
+export default function StartForm({ onOpenRun, queueIds, onQueueStart, requiresLogin = false }: StartFormProps) {
   const [urls, setUrls] = useState<string[]>([])
   const [input, setInput] = useState('')
-  const [queuedIds, setQueuedIds] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
 
   const trimmed = input.trim()
@@ -54,7 +60,7 @@ export default function StartForm({ onOpenRun, requiresLogin = false }: StartFor
   const startBatch = useMutation({
     mutationFn: () => api.startRunBatch(urls),
     onSuccess: (data) => {
-      setQueuedIds(data.sessions.map((s) => s.id))
+      onQueueStart(data.sessions.map((s) => s.id))
       setUrls([])
       setError(null)
     },
@@ -64,14 +70,14 @@ export default function StartForm({ onOpenRun, requiresLogin = false }: StartFor
   // Live status for the sessions started from this queue — polls while
   // any of them is still non-terminal (refetchInterval handles the
   // stop; the settled list stays visible as a mini-history).
-  const active = queuedIds.length > 0
+  const active = queueIds.length > 0
   const statusQuery = useQuery({
-    queryKey: ['queue-status', queuedIds],
+    queryKey: ['queue-status', queueIds],
     queryFn: api.listSessions,
     enabled: active,
     refetchInterval: (query) => {
       const sessions = query.state.data?.sessions ?? []
-      const trackedSessions = sessions.filter((s) => queuedIds.includes(s.id))
+      const trackedSessions = sessions.filter((s) => queueIds.includes(s.id))
       const anyAlive = trackedSessions.some((s) => !isTerminal(s.status))
       return anyAlive ? 2000 : false
     },
@@ -79,10 +85,10 @@ export default function StartForm({ onOpenRun, requiresLogin = false }: StartFor
 
   const tracked: Run[] = useMemo(() => {
     const sessions = statusQuery.data?.sessions ?? []
-    return queuedIds
+    return queueIds
       .map((id) => sessions.find((s) => s.id === id))
       .filter((s): s is Run => s !== undefined)
-  }, [statusQuery.data, queuedIds])
+  }, [statusQuery.data, queueIds])
 
   return (
     <section className="card start-card">

@@ -93,9 +93,9 @@ export default function BrowserView({ run }: BrowserViewProps) {
       path,
       // SLOW SCROLL: the shared browser is smaller than a real screen
       // but the wheel/touchpad still runs at full laptop speed — the
-      // bridge page scales every wheel delta by this factor (0.5 =
-      // half-speed scrolling; tunable 0.1–1).
-      scrollspeed: '0.5',
+      // bridge page scales every wheel delta by this factor (0.4 =
+      // 40% of native speed, i.e. 60% slower; tunable 0.1–1).
+      scrollspeed: '0.4',
     })
     if (port) params.set('port', port)
     return `${API_URL}/novnc/bridge.html?${params.toString()}`
@@ -143,13 +143,21 @@ export default function BrowserView({ run }: BrowserViewProps) {
 
   // VNC view — the full interactive noVNC stream.
   return (
-    <section className="card browser-card">
+    <section
+      className={`card browser-card${expanded ? '' : ' browser-collapsed'}`}
+      // The stream's aspect ratio as a CSS VARIABLE on the CARD ROOT:
+      // index.css caps the card width with it (the card is never wider
+      // than the remote screen needs at full column height — maximum
+      // stream height, no empty side gaps), and the frame below
+      // inherits it for the stacked/mobile layout.
+      style={{ '--vnc-ratio': `${info.width} / ${info.height}` } as CSSProperties}
+    >
+      {/* MAX STREAM AREA: the only chrome left is this slim controls
+          row — no title, no resolution chip, no hint text (everything
+          the stream does not need was reported as wasted space). The
+          iframe itself carries an accessible title. */}
       <div className="browser-head">
-        <h2>Live browser — you can take over</h2>
         <div className="browser-head-actions">
-          <span className="live-chip" title={`VNC display ${info.display}`}>
-            live {info.width}×{info.height}
-          </span>
           <button
             className="btn btn-ghost btn-small"
             onClick={() => setReloadKey((k) => k + 1)}
@@ -165,23 +173,8 @@ export default function BrowserView({ run }: BrowserViewProps) {
           </button>
         </div>
       </div>
-      <p className="browser-hint">
-        This is the automated browser of your run, streamed live. Click into
-        the screen to control it with your mouse and keyboard — the
-        automation waits for you whenever it pauses. Use Resume to hand
-        control back and continue.
-      </p>
       {expanded && (
-        <div
-          className="browser-frame"
-          // The stream's aspect ratio as a CSS VARIABLE (not an inline
-          // aspect-ratio): the default (stacked/mobile) layout uses it to
-          // keep the frame proportional, while the desktop layout — live
-          // view pinned to the right side — overrides it in index.css so
-          // the frame can fill the whole sticky column (a much bigger
-          // picture than the old small fixed-ratio box).
-          style={{ '--vnc-ratio': `${info.width} / ${info.height}` } as CSSProperties}
-        >
+        <div className="browser-frame">
           <iframe
             key={reloadKey}
             src={iframeSrc}

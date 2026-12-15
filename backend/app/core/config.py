@@ -187,6 +187,13 @@ def _get_int(name: str, default: int) -> int:
         return default
 
 
+def _get_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
 # ---------------------------------------------------------------
 # Local AI model (Ollama)
 # ---------------------------------------------------------------
@@ -224,3 +231,15 @@ VNC_WS_BRIDGE_BUFFER = _get_int("VNC_WS_BRIDGE_BUFFER", 65536)
 # package installs them at /usr/share/novnc; a manual install can point
 # anywhere. Missing folder → the embedded view shows a hint instead.
 NOVNC_STATIC_DIR = os.getenv("NOVNC_STATIC_DIR", "/usr/share/novnc")
+
+# NEW — auto-continue on shared-browser actions: while a run is paused
+# in ``awaiting_manual_action`` a watcher observes the shared browser
+# over CDP (see app/services/interaction_watch.py). When the user
+# clicks a Next/Submit-style button or the form page changes, the run
+# resumes BY ITSELF — no trip to the Resume button. false → the manual
+# Resume button is the only way forward (the old behaviour).
+AUTO_CONTINUE_SHARED_BROWSER = _get_bool("AUTO_CONTINUE_SHARED_BROWSER", True)
+# How long the watcher waits after a pause before it starts comparing
+# page fingerprints (the freshly filled page must settle first, and the
+# user needs a moment to orient).
+AUTO_CONTINUE_GRACE_SECONDS = _get_float("AUTO_CONTINUE_GRACE_SECONDS", 12.0)
