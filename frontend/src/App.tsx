@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { API_URL } from './api'
 import { useAuth } from './useAuth'
 import { useRun } from './hooks/useRun'
@@ -35,6 +35,14 @@ export default function App() {
   // mounted across tab switches so the VNC stream survives them; a
   // terminal run has no stream any more, so the column collapses then.
   const liveRun = run && !isTerminal(run.status) ? run : null
+
+  // FOCUS MODE — hides the left controls entirely so the live browser
+  // takes the WHOLE page width (maximum possible area). Resets itself
+  // when the run ends.
+  const [focusLive, setFocusLive] = useState(false)
+  useEffect(() => {
+    if (liveRun === null) setFocusLive(false)
+  }, [liveRun])
 
   // Still validating the stored token at startup — avoid flashing the login.
   if (isInitializing && !user && !isGuest) {
@@ -155,7 +163,10 @@ export default function App() {
 
       {/* NEW LAYOUT — the live browser view is pinned to the RIGHT side
           (full height, sticky) and everything else (queue, status, logs,
-          and the My data / History tabs) lives on the LEFT.
+          and the My data / History tabs) lives on the LEFT, which stays
+          as narrow as usable so the browser gets the maximum area. In
+          focus mode the left column is hidden completely and the live
+          browser spans the whole page width.
 
           The BrowserView also stays MOUNTED while the user switches tabs:
           unmounting it (the old behaviour) destroyed the noVNC iframe and
@@ -163,8 +174,24 @@ export default function App() {
           down and rebuilt it from scratch — the "automation process
           disappears on page change" report. Now the stream survives tab
           switches as long as the run is alive. */}
-      <main className={`app-main${liveRun ? ' with-live' : ''}`}>
+      <main
+        className={`app-main${liveRun ? ' with-live' : ''}${
+          liveRun && focusLive ? ' focus-live' : ''
+        }`}
+      >
         <div className="main-left">
+          {liveRun && !focusLive && (
+            <div className="focus-btn-row">
+              <button
+                className="btn btn-ghost btn-small"
+                onClick={() => setFocusLive(true)}
+                title="Hide the controls — the live browser takes the whole width"
+              >
+                ⛶ Maximize live view
+              </button>
+            </div>
+          )}
+
           {(!showTabs || tab === 'run') && (
             <>
               <StartForm
@@ -246,6 +273,14 @@ export default function App() {
           </aside>
         )}
       </main>
+
+      {/* Focus mode: left controls are hidden — this floating button is
+          the only way back, so it stays on top of the live view. */}
+      {liveRun && focusLive && (
+        <button className="focus-restore" onClick={() => setFocusLive(false)}>
+          ‹ Show controls
+        </button>
+      )}
 
       <footer className="app-footer">
         The tool fills the form and stops at the Submit button — final review

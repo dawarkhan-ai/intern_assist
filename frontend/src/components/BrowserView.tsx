@@ -91,6 +91,11 @@ export default function BrowserView({ run }: BrowserViewProps) {
       // ws:// vs wss:// must match the backend scheme.
       encrypt: String(API_URL.startsWith('https')),
       path,
+      // SLOW SCROLL: the shared browser is smaller than a real screen
+      // but the wheel/touchpad still runs at full laptop speed — the
+      // bridge page scales every wheel delta by this factor (0.5 =
+      // half-speed scrolling; tunable 0.1–1).
+      scrollspeed: '0.5',
     })
     if (port) params.set('port', port)
     return `${API_URL}/novnc/bridge.html?${params.toString()}`

@@ -22,6 +22,10 @@
     encrypt true → wss://, false → ws://
     path    WebSocket path including ?token=…
     resize  scale (default) | remote | off
+    scrollspeed  wheel speed factor for the remote view, 0.1–1
+                 (default 0.5 = half speed — the shared browser is
+                 smaller than a real screen, but the mouse wheel /
+                 touchpad still runs at full laptop speed)
 -->
 <html>
 <head>
@@ -88,6 +92,51 @@
     let attempt = 0;
     let rfb = null;
     let retryTimer = null;
+
+    // ------------------------------------------------------------------
+    // SLOW SCROLL — wheel speed limiter for the shared browser.
+    //
+    // WHY: the shared browser is rendered SMALLER than a real screen,
+    // but the wheel/touchpad still scrolls at full laptop speed. noVNC
+    // converts wheel motion into remote wheel STEPS (one step per 50px
+    // of accumulated delta — core/rfb.js WHEEL_STEP), so one normal
+    // wheel tick (~100px delta) fires ~2 remote steps and the small
+    // view races past — exactly the "scroll is too fast / hangs"
+    // feeling.
+    //
+    // HOW: this capture-phase listener catches every REAL wheel event
+    // before noVNC's canvas handler sees it and re-dispatches the same
+    // event with the delta multiplied by `scrollspeed` (0.5 = half).
+    // noVNC's own accumulator then needs twice the wheel travel per
+    // remote step — smooth, fine-grained scrolling. Synthetic events
+    // (isTrusted === false) pass through untouched, so the re-dispatch
+    // is never intercepted twice.
+    // ------------------------------------------------------------------
+    const scrollSpeed = Math.min(1, Math.max(0.1,
+        parseFloat(params.get('scrollspeed') || '') || 0.5));
+
+    document.addEventListener('wheel', (ev) => {
+      if (!ev.isTrusted) return;   // our scaled re-dispatch — let noVNC take it
+      if (!rfb) return;            // no stream (reconnecting) — default behaviour
+      const canvas = screenEl.querySelector('canvas');
+      if (!canvas) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      // Normalize to pixel units exactly like noVNC does (one line ≈ 19px)
+      // so the scaling stays consistent across mice and touchpads.
+      let dX = ev.deltaX;
+      let dY = ev.deltaY;
+      if (ev.deltaMode !== 0) { dX *= 19; dY *= 19; }
+      canvas.dispatchEvent(new WheelEvent('wheel', {
+        clientX: ev.clientX,
+        clientY: ev.clientY,
+        deltaX: dX * scrollSpeed,
+        deltaY: dY * scrollSpeed,
+        deltaMode: 0,
+        bubbles: false,
+        cancelable: true,
+      }));
+    }, { capture: true, passive: false });
 
     function setStatus(text) {
       statusEl.textContent = text;
