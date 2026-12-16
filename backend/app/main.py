@@ -324,6 +324,11 @@ def health():
         "app": APP_NAME,
         "ollama_model": OLLAMA_MODEL,
         "ollama": ollama_status_value,
+        # NEW — which host the auto-detect actually picked (blank
+        # OLLAMA_HOST in .env no longer means "127.0.0.1 blindly": the
+        # health endpoint shows the resolved host, so a Docker/WSL2
+        # deployment can be diagnosed in one glance).
+        "ollama_host": ollama_status.describe_host(),
         "headless_browser": HEADLESS_BROWSER,
         "max_application_pages": MAX_APPLICATION_PAGES,
         "manual_pause_timeout_seconds": MANUAL_PAUSE_TIMEOUT_SECONDS,

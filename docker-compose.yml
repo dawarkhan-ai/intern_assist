@@ -27,16 +27,23 @@ services:
 
     environment:
       APP_HOST: 0.0.0.0
-      OLLAMA_HOST: http://host.docker.internal:11434
+      # CHANGED — OLLAMA_HOST is deliberately NOT forced here anymore.
+      # A blank OLLAMA_HOST in backend/.env now triggers the backend's
+      # host auto-detect (app/core/ollama_status.py): inside the
+      # container it tries host.docker.internal, then the docker bridge
+      # gateways (172.17.0.1 … 172.20.0.1), then 127.0.0.1 — and keeps
+      # the first host that actually answers. To pin a specific host,
+      # set it in backend/.env (e.g. OLLAMA_HOST=http://192.168.1.10:11434)
+      # — it is passed through env_file and is always tried FIRST.
       REMOTE_BROWSER_CONTROL: "true"
       NOVNC_STATIC_DIR: /usr/share/novnc
 
-    # NEW — guarantees host.docker.internal resolves on ANY Docker
-    # engine (Linux, WSL2 without Docker Desktop). Docker Desktop
-    # already defines it, so this is harmless there. NOTE: it only
-    # helps if the HOST-side Ollama listens on all interfaces —
-    # on Windows: Ollama Settings → "Expose Ollama to the network"
-    # (OLLAMA_HOST=0.0.0.0), then restart Ollama.
+    # Guarantees host.docker.internal resolves on ANY Docker engine
+    # (Linux, WSL2 without Docker Desktop). Docker Desktop already
+    # defines it, so this is harmless there. NOTE: it only helps if the
+    # HOST-side Ollama listens on all interfaces — on Windows: Ollama
+    # Settings → "Expose Ollama to the network" (OLLAMA_HOST=0.0.0.0),
+    # then restart Ollama.
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
