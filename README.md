@@ -25,7 +25,7 @@ intern_assist/                 # Repository root
 - Docker Engine and Docker Compose
 - Node.js and npm
 - PostgreSQL database (Neon Cloud or another PostgreSQL instance)
-- Ollama running locally
+- Ollama running locally on Windows
 
 ## 3. Windows Setup (WSL2)
 
@@ -169,9 +169,10 @@ Configure `backend/.env`:
 ```env
 DATABASE_URL=your_postgresql_connection_string
 JWT_SECRET_KEY=your_strong_secret_key
+OLLAMA_HOST=http://<windows-ip>:11434
 ```
 
-Keep `.env` private. Never commit it to Git.
+See Section 6 for how to find `<windows-ip>`. Keep `.env` private. Never commit it to Git.
 
 **Important:** Neon requires SSL. Its connection string should include `sslmode=require`. The backend also handles this automatically if it is missing.
 
@@ -225,7 +226,96 @@ Migration `0003` converts the older JSONB profile/resume storage into structured
 
 > For an existing database, check its current schema and Alembic revision before applying migrations. Avoid mixing automatic schema creation and migration workflows without understanding the current database state.
 
-## 6. Run the Backend
+## 6. Local AI Setup — Ollama on Windows (Required for Automatic Resume Parsing)
+
+The backend runs inside a Docker container in WSL2. For the container to reach Ollama on Windows, all four steps below are required. Without them, resume upload shows **"Automatic parse failed — Local AI could not structure this resume"** and the AI chip in the header stays red.
+
+### 6.1 Expose Ollama to the Network
+
+Ollama listens on `127.0.0.1` by default, which is unreachable from Docker.
+
+- Ollama tray icon → **Settings → turn ON "Expose Ollama to the network"**
+- Or set the Windows environment variable `OLLAMA_HOST=0.0.0.0`
+
+Then **fully quit Ollama from the tray and start it again** — the setting only takes effect after a restart.
+
+Verify on the host (Windows CMD):
+
+```cmd
+netstat -ano | findstr 11434
+```
+
+Expected output:
+
+```text
+TCP    0.0.0.0:11434          0.0.0.0:0              LISTENING       <pid>
+TCP    [::]:11434             [::]:0                 LISTENING       <pid>
+```
+
+If it shows `127.0.0.1:11434` instead, Ollama was not restarted after the settings change.
+
+### 6.2 Pull the Model
+
+In Windows CMD:
+
+```cmd
+ollama pull phi4-mini:3.8b-q4_K_M
+```
+
+Verify in the browser: `http://localhost:11434` must say **"Ollama is running"**.
+
+### 6.3 Allow Port 11434 in Windows Firewall
+
+Open CMD as Administrator:
+
+```cmd
+netsh advfirewall firewall add rule name="Ollama 11434" dir=in action=allow protocol=TCP localport=11434
+```
+
+Verify the rule exists (normal CMD):
+
+```cmd
+netsh advfirewall firewall show rule name="Ollama 11434"
+```
+
+### 6.4 Point the Backend at Windows
+
+Because Docker Engine runs directly inside WSL2, `host.docker.internal` does not reliably reach Windows. Instead, find the Windows-side gateway IP from Ubuntu:
+
+```bash
+ip route | grep default
+```
+
+Output example:
+
+```text
+default via 172.21.208.1 dev eth0 proto kernel onlink
+```
+
+Use that IP in `backend/.env`:
+
+```env
+OLLAMA_HOST=http://172.21.208.1:11434
+```
+
+Then restart the backend:
+
+```bash
+docker compose down
+docker compose up -d
+```
+
+Verify from inside the container:
+
+```bash
+docker compose exec backend sh -c "curl -s --max-time 3 http://172.21.208.1:11434"
+```
+
+Expected output: **Ollama is running**.
+
+> **Note:** The gateway IP can change after a Windows restart. If resume parsing suddenly stops working, re-run `ip route | grep default`, update `OLLAMA_HOST` in `backend/.env`, and run `docker compose up -d` again.
+
+## 7. Run the Backend
 
 Run all Docker Compose commands from the repository root (`intern_assist/`).
 
@@ -275,7 +365,7 @@ Check that the database status is:
 }
 ```
 
-## 7. Run the Frontend
+## 8. Run the Frontend
 
 Open a separate Windows PowerShell terminal.
 
@@ -299,7 +389,7 @@ npm.cmd run dev
 
 `npm.cmd` avoids PowerShell execution-policy issues with `npm.ps1`.
 
-## 8. Access the Application
+## 9. Access the Application
 
 | Service | URL |
 |---|---|
@@ -308,7 +398,9 @@ npm.cmd run dev
 | Swagger Docs | http://localhost:8000/docs |
 | Health Check | http://localhost:8000/health |
 
-## 9. Database Storage Overview
+The frontend header shows the AI status. After a correct Ollama setup, the AI chip turns green within ~15 seconds of the backend starting.
+
+## 10. Database Storage Overview
 
 Intern Assist uses structured PostgreSQL tables instead of storing the complete profile and resume as JSON documents.
 
@@ -336,7 +428,24 @@ Intern Assist uses structured PostgreSQL tables instead of storing the complete 
 - User data is isolated by authenticated account.
 - Every application run requires authentication.
 
-## 10. Important Notes
+## 11. Troubleshooting — Local AI Unreachable
+
+### "Automatic parse failed — Ollama is not reachable"
+
+Check each step in order:
+
+| Check | Command | Expected |
+|---|---|---|
+| Ollama running on Windows | `netstat -ano \| findstr 11434` | `0.0.0.0:11434 LISTENING` |
+| Model pulled | Windows CMD: `ollama list` | `phi4-mini:3.8b-q4_K_M` present |
+| Firewall rule exists | `netsh advfirewall firewall show rule name="Ollama 11434"` | Rule details shown |
+| Windows IP unchanged | Ubuntu: `ip route \| grep default` | Same IP as in `backend/.env` |
+| Container → Ollama | `docker compose exec backend sh -c "curl -s --max-time 3 http://<windows-ip>:11434"` | `Ollama is running` |
+
+- If the error message says **"model … is not pulled yet"**, the network is fine — only run `ollama pull phi4-mini:3.8b-q4_K_M` again.
+- If `netstat` shows `127.0.0.1:11434` instead of `0.0.0.0:11434`, Ollama was not restarted after enabling "Expose Ollama to the network" — quit it from the tray and start it again.
+
+## 12. Important Notes
 
 - Backend runs inside a Linux Docker container through WSL2.
 - Frontend runs natively on Windows.
@@ -344,6 +453,5 @@ Intern Assist uses structured PostgreSQL tables instead of storing the complete 
 - Windows `.venv` is not required inside Docker.
 - Docker Compose commands must run from the repository root.
 - If Ollama runs on Windows, verify that the backend container can reach it through the configured `OLLAMA_HOST`.
-- `host.docker.internal` connectivity should be verified when using Docker Engine directly inside WSL2.
 - The Dockerfile's Playwright version must remain compatible with the Playwright base image.
 - Keep `DATABASE_URL`, `JWT_SECRET_KEY` and other secrets private.
