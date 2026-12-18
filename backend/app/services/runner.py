@@ -8,8 +8,11 @@ Flow:
     2. Job details    jd_scrap → jd_parse (title, description, Apply button)
     3. Data           load resume.json + candidate_profile.json (storage.py;
                       NEW: per-user rows from Neon when user_id is given)
-    4. Eligibility    local AI check via Ollama (stop when not eligible;
-                      NEW: the verdict is persisted as an AIEvaluation)
+    4. Eligibility    local AI check — the prompt goes to the user's
+                      BROWSER (AI bridge) and runs on THEIR OWN Ollama;
+                      the backend-side client is only a fallback.
+                      Stops when not eligible; the verdict is persisted
+                      as an AIEvaluation.
     5. Application    click Apply, then walk page by page, filling fields.
                       Whenever the flow needs a human (manual fields,
                       final Submit review) the session goes to
@@ -377,9 +380,14 @@ def run_job_application(url: str, session_id: str | None = None,
                 logger.info("Candidate profile fetched successfully.")
 
                 # 4. Eligibility check via the local AI model.
+                #    CHANGED — session_id forwards the check to the AI
+                #    bridge: the user's BROWSER runs the prompt on their
+                #    own Ollama (the model lives on the user's machine,
+                #    not next to a cloud backend). The backend-side
+                #    client stays as the fallback for native setups.
                 if session_id:
                     store.update_session(
-                        session_id, message="Checking eligibility (local AI)…"
+                        session_id, message="Checking eligibility (local AI via your browser)…"
                     )
                 logger.info("Checking eligibility…")
                 eligibility_result = check_eligibility(
@@ -388,6 +396,7 @@ def run_job_application(url: str, session_id: str | None = None,
                     json.dumps(candidate_profile, indent=4),
                     logger,
                     model=OLLAMA_MODEL,
+                    session_id=session_id,
                 )
                 logger.info("Eligibility check done.")
 
@@ -466,6 +475,7 @@ def run_job_application(url: str, session_id: str | None = None,
                     model=OLLAMA_MODEL,
                     context=context,
                     listing_page=listing_page,
+                    session_id=session_id,
                 )
                 summary["final_review"] = True
                 logger.info("Application flow finished at the Submit step.")

@@ -1,4 +1,13 @@
-"""Eligibility check via the local Ollama model.
+"""Eligibility check via the local AI model.
+
+CHANGED (local AI placement): the model now runs on the USER'S machine
+and the BROWSER does the inference. When ``session_id`` is given the
+check FIRST goes through the AI bridge (app/services/ai_broker.py):
+the prompt is parked, the frontend picks it up, runs it on the user's
+own Ollama and posts the answer back. Only when the bridge does not
+answer (no open tab, browser Ollama down, timeout) does the backend
+try its own Ollama client — the fallback for a native same-machine
+deployment — and otherwise behave exactly as before.
 
 CHANGED (Neon integration): on a *negative* verdict the function now
 returns the full result dict (``eligible=false`` + reason + matching
@@ -15,12 +24,44 @@ import json
 # instead of hanging for the full request timeout on every run.
 from app.core.ollama_status import get_client, is_available, \
     last_error_detail
+from app.core.config import (
+    AI_BRIDGE_TIMEOUT_SECONDS,
+    SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE,
+)
+from app.services import ai_broker
+from app.services.session_store import store
 
-from app.core.config import SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE
+
+def _validated(result) -> dict | None:
+    """Shape-check one eligibility verdict (shared by the bridge and
+    the backend-Ollama paths). None = invalid."""
+    if not isinstance(result, dict):
+        return None
+    if not isinstance(result.get("eligible"), bool):
+        return None
+    if not isinstance(result.get("reason"), str):
+        return None
+    if not isinstance(result.get("matching_score"), (int, float)):
+        return None
+    return result
+
+
+def _log_verdict(result: dict, logger) -> dict:
+    """One place that logs the verdict (both AI paths share it)."""
+    if not result["eligible"]:
+        logger.info("You are not eligible.")
+        logger.info("Due to: %s", result["reason"])
+        logger.info("Matching Score: %s", result["matching_score"])
+        logger.info("Application stopped: candidate is not eligible.")
+    else:
+        logger.info("You are eligible.")
+        logger.info("Due to: %s", result["reason"])
+        logger.info("Matching Score: %s", result["matching_score"])
+    return result
 
 
 def check_eligibility(web_data, resume_data, candidate_profile, logger,
-                      model="phi4-mini:3.8b-q4_K_M"):
+                      model="phi4-mini:3.8b-q4_K_M", session_id=None):
 
     prompt = f"""
 You are an intelligent Job Eligibility Checker.
@@ -94,6 +135,44 @@ CANDIDATE PROFILE:
 """
 
     try:
+        # ----------------------------------------------------------
+        # PATH 1 (NEW, primary) — the AI bridge: the user's browser
+        # runs this prompt on THEIR OWN Ollama. This is what makes
+        # the local AI work when the backend is deployed to the
+        # cloud: the browser is the only client that can reach the
+        # model on the user's machine.
+        # ----------------------------------------------------------
+        if session_id:
+            bridge_content = ai_broker.request_inference(
+                session_id,
+                "eligibility",
+                prompt,
+                model,
+                AI_BRIDGE_TIMEOUT_SECONDS,
+                cancel_check=lambda: store.is_cancelled(session_id),
+            )
+            if bridge_content:
+                try:
+                    result = _validated(json.loads(bridge_content))
+                    if result is not None:
+                        logger.info("Eligibility check done via the user's "
+                                    "browser AI bridge (model: %s).", model)
+                        return _log_verdict(result, logger)
+                    logger.warning(
+                        "Browser AI bridge returned an invalid eligibility "
+                        "JSON — falling back to the backend model.")
+                except (json.JSONDecodeError, ValueError):
+                    logger.warning(
+                        "Browser AI bridge returned non-JSON — falling "
+                        "back to the backend model.")
+            # No bridge answer → fall through to the backend-side model.
+
+        # ----------------------------------------------------------
+        # PATH 2 (fallback) — the backend's own Ollama client. Only
+        # useful when the backend runs on the same machine as the
+        # model (native deployment); from a cloud deployment this is
+        # simply unreachable and the check is skipped below.
+        # ----------------------------------------------------------
         # CHANGED: fast cached probe first — if the local AI is down
         # (or the model is not pulled) the gate is skipped immediately
         # with the same advisory result instead of waiting for a
@@ -130,33 +209,13 @@ CANDIDATE PROFILE:
             raise Exception("Empty Ollama response")
 
         # Parse the JSON response
-        result = json.loads(local_result)
-
-        # Validate the response
-        if not isinstance(result.get("eligible"), bool):
-            raise ValueError("Invalid eligibility value")
-
-        if not isinstance(result.get("reason"), str):
-            raise ValueError("Invalid eligibility reason")
-
-        if not isinstance(result.get("matching_score"), (int, float)):
-            raise ValueError("Invalid matching score")
+        result = _validated(json.loads(local_result))
+        if result is None:
+            raise ValueError("Invalid eligibility verdict shape")
 
         logger.info("Eligibility check done (local model: %s).", model)
 
-        # Eligibility decision
-        if not result["eligible"]:
-            logger.info("You are not eligible.")
-            logger.info("Due to: %s", result["reason"])
-            logger.info("Matching Score: %s", result["matching_score"])
-            logger.info("Application stopped: candidate is not eligible.")
-            # CHANGED: keep the full verdict so the runner can store it.
-            return result
-
-        logger.info("You are eligible.")
-        logger.info("Due to: %s", result["reason"])
-        logger.info("Matching Score: %s", result["matching_score"])
-        return result
+        return _log_verdict(result, logger)
 
     except Exception as e:
         if SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE:
