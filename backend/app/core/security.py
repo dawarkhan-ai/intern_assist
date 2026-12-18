@@ -5,15 +5,10 @@
 * Tokens are PyJWT HS256; the payload carries the user id (``sub``) and
   expiry (``exp``). Settings come from ``app.config`` (JWT_SECRET_KEY,
   JWT_ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES).
-* FastAPI dependencies:
-    - ``get_current_user``   strict — anonymous access raises 401
-    - ``get_optional_user``  soft — anonymous access yields ``None`` so
-      the legacy endpoints keep working; a *provided but invalid* token
-      still raises 401.
-
-Every /me endpoint (and the ownership checks on /applications) uses
-``get_current_user`` and reads the user id from the verified token — a
-client can never address another user's data by supplying an id.
+* FastAPI dependency: ``get_current_user`` — strict — anonymous access
+  raises 401. Every /me endpoint (and the ownership checks on
+  /applications) uses it and reads the user id from the verified token —
+  a client can never address another user's data by supplying an id.
 """
 
 import logging
@@ -56,7 +51,7 @@ def hash_password(password: str) -> str:
 
 def verify_password(password: str, hashed: str) -> bool:
     try:
-        return bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
+        return bcrypt.checkpw(password.encode("utf-8"), hashed)
     except ValueError:
         # Malformed hash in the DB (should not happen) — never crash.
         return False
@@ -116,31 +111,4 @@ def get_current_user(
     user = _lookup_user(user_id)
     if user is None:
         raise credentials_error
-    return user
-
-
-def get_optional_user(
-    token: str | None = Depends(oauth2_scheme),
-) -> User | None:
-    """Soft auth dependency — used by /applications so the legacy
-    anonymous flow keeps working (no token → None, and the database is
-    not even touched). A supplied-but-invalid token is rejected with
-    401; a valid token whose user cannot be verified (DB down) is 503 —
-    silently dropping ownership checks would be unsafe."""
-    if not token:
-        return None
-    user_id = decode_access_token(token)
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    user = _lookup_user(user_id)
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unknown user in token.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
     return user

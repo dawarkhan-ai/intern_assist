@@ -45,6 +45,7 @@ import logging
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import ollama
 
@@ -115,7 +116,7 @@ def _in_container() -> bool:
 
 
 def candidate_hosts() -> list[str]:
-    """The ordered list of hosts to try. The configured ``OLLAMA_HOST``
+    """The ordered list of hosts to try. The configured ``OLLAMA_HOST"
     (when set) always comes first; the well-known defaults follow, so a
     misconfigured host can still be rescued by the fallback."""
     configured = (OLLAMA_HOST or "").strip()
@@ -244,29 +245,41 @@ def _host_side_fix_hint() -> str:
 
 
 def _probe() -> tuple[bool, str | None]:
-    """Probe every candidate host in order and remember the first one
-    that answers. Returns ``(ok, reason_if_not)`` where the reason is
-    the MOST USEFUL one: a reachable server that lacks the model beats
-    a generic "cannot connect" from an earlier candidate."""
+    """Probe every candidate host and remember the first one that
+    answers. Returns ``(ok, reason_if_not)`` where the reason is the
+    MOST USEFUL one: a reachable server that lacks the model beats a
+    generic "cannot connect" from an earlier candidate.
+
+    The candidates are probed IN PARALLEL (short per-host timeout):
+    serially, a firewall that silently drops packets would make one
+    probe last 8 × PROBE_TIMEOUT_SECONDS — the /health endpoint and the
+    eligibility fallback both used to hang for tens of seconds on it.
+    """
+    hosts = candidate_hosts()
     tried: list[str] = []
-    reasons: list[str] = []
-    for host in candidate_hosts():
-        tried.append(host)
-        ok, reason = _probe_host(host)
-        if ok:
-            if _set_resolved_host(host):
-                if host != (OLLAMA_HOST or "").strip():
-                    _module_logger.info(
-                        "Local AI auto-detect: Ollama answered at %s "
-                        "(using it for all AI calls).", host)
-            return True, None
-        reasons.append(reason or "unreachable")
+    reasons: list[str | None] = [None] * len(hosts)
+    with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
+        futures = {
+            host: pool.submit(_probe_host, host) for host in hosts
+        }
+        for index, host in enumerate(hosts):
+            tried.append(host)
+            ok, reason = futures[host].result()
+            if ok:
+                if _set_resolved_host(host):
+                    if host != (OLLAMA_HOST or "").strip():
+                        _module_logger.info(
+                            "Local AI auto-detect: Ollama answered at %s "
+                            "(using it for all AI calls).", host)
+                return True, None
+            reasons[index] = reason
 
     # Prefer an actionable reason: "model not pulled" means a server
     # DID answer (the user only has to pull the model); a generic
     # connect failure from the first candidate is less helpful.
-    best = next((r for r in reasons if "not pulled" in r), None) \
-        or reasons[0] if reasons else "unreachable"
+    cleaned = [r for r in reasons if r]
+    best = next((r for r in cleaned if "not pulled" in r), None) \
+        or (cleaned[0] if cleaned else "unreachable")
     detail = best + f" — tried: {', '.join(tried)}. {_host_side_fix_hint()}"
     return False, detail
 
