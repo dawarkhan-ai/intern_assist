@@ -17,6 +17,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api'
 import { isAuthError, useAuth } from '../useAuth'
 import { parseResumeText } from '../lib/localAI'
+import { formatDateTime } from '../lib/format'
 import ProfileForm from './ProfileForm'
 import {
   emptyProfile,
@@ -30,11 +31,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
-function formatDate(iso: string | null): string {
-  if (!iso) return '—'
-  return new Date(iso).toLocaleString()
 }
 
 const PARSE_LABELS: Record<string, { text: string; className: string }> = {
@@ -129,10 +125,8 @@ export default function MyDataPanel() {
     },
   })
 
-  // CHANGED — “Re-parse” now parses HERE with the user's local Ollama
-  // (the stored raw text → structured resume → POST /me/resume/parse).
-  // The legacy backend-side fallback lives in api.reparseResume but is
-  // not wired to the UI anymore.
+  // "Re-parse" parses HERE with the user's local Ollama (the stored raw
+  // text → structured resume → POST /me/resume/parse).
   const reparse = useMutation({
     mutationFn: async () => {
       const extracted = parsed ?? (await api.getExtractedResume())
@@ -220,7 +214,7 @@ export default function MyDataPanel() {
               📄 {currentResume.filename}
             </span>
             <span className="chip">{formatBytes(currentResume.file_size)}</span>
-            <span className="dim">{formatDate(currentResume.uploaded_at)}</span>
+            <span className="dim">{formatDateTime(currentResume.uploaded_at)}</span>
             <div className="resume-actions">
               <button className="btn btn-ghost" onClick={downloadPdf}>
                 Download
@@ -314,7 +308,7 @@ export default function MyDataPanel() {
           then just review.
         </p>
         <p className="dim">
-          Last saved: {formatDate(profileQuery.data?.updated_at ?? null)}
+          Last saved: {formatDateTime(profileQuery.data?.updated_at ?? null)}
         </p>
         {profileReady ? (
           <>
@@ -371,7 +365,7 @@ export default function MyDataPanel() {
                   {e.matching_score !== null && (
                     <span className="chip">score {e.matching_score}/100</span>
                   )}
-                  <span className="dim">{formatDate(e.created_at)}</span>
+                  <span className="dim">{formatDateTime(e.created_at)}</span>
                 </div>
                 <a className="eval-url" href={e.job_url} target="_blank" rel="noreferrer">
                   {e.job_url}

@@ -115,13 +115,17 @@ async def round_three_with_heal_polls(port: int) -> dict:
 
             async def drain_viewer():
                 # Keep reading framebuffer/echo bytes from the bridge for
-                # the whole dwell window; count what we get.
-                try:
-                    while True:
+                # the SAME dwell window as the heal probes. An unbounded
+                # loop never ends — after the probes go quiet nothing
+                # sends any more bytes, so gather() below would hang
+                # forever and the script would never print its summary.
+                deadline = time.monotonic() + 3.5
+                while time.monotonic() < deadline:
+                    try:
                         await asyncio.wait_for(ws.recv(), timeout=0.5)
                         res["bytes_received_after_probes"] += 1
-                except asyncio.TimeoutError:
-                    pass  # quiet period — fine, the socket is still open
+                    except asyncio.TimeoutError:
+                        pass  # quiet period — fine, the socket is open
 
             await asyncio.gather(heal_probes(), drain_viewer())
             res["viewer_open_seconds"] = round(time.monotonic() - started, 2)

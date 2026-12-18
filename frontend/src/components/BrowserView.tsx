@@ -20,7 +20,7 @@
 
 import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState, type CSSProperties } from 'react'
-import { ApiError, api, browserStreamUrl, API_URL } from '../api'
+import { api, browserStreamUrl, API_URL, isTransientError } from '../api'
 import type { Run } from '../types'
 import { isTerminal } from '../types'
 
@@ -29,18 +29,6 @@ interface BrowserViewProps {
 }
 
 const POLL_INTERVAL_MS = 3000
-
-/**
- * Transient (backend restarting / network blip) vs permanent (4xx) poll
- * failure — same policy as useRun. A single transient error used to stop
- * the status polling FOREVER (retry: false + refetchInterval → false),
- * leaving the panel stuck on "connecting…" while claiming it retries —
- * the live view looked dead even though the run was fine.
- */
-function isTransientError(error: unknown): boolean {
-  const status = error instanceof ApiError ? error.status : 0
-  return status === 0 || status >= 500
-}
 
 export default function BrowserView({ run }: BrowserViewProps) {
   const [expanded, setExpanded] = useState(true)
