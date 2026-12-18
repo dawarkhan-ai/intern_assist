@@ -24,10 +24,7 @@ import json
 # instead of hanging for the full request timeout on every run.
 from app.core.ollama_status import get_client, is_available, \
     last_error_detail
-from app.core.config import (
-    AI_BRIDGE_TIMEOUT_SECONDS,
-    SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE,
-)
+from app.core.config import OLLAMA_MODEL, SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE
 from app.services import ai_broker
 from app.services.session_store import store
 
@@ -46,6 +43,18 @@ def _validated(result) -> dict | None:
     return result
 
 
+def _skipped_verdict(why: str) -> dict:
+    """The advisory 'the AI gate could not run' verdict (shared by the
+    probe-fail and exception paths — built twice before, and the two
+    copies had already started to drift)."""
+    return {
+        "eligible": True,
+        "reason": f"Eligibility check skipped: local AI unavailable ({why}).",
+        "matching_score": None,
+        "skipped": True,
+    }
+
+
 def _log_verdict(result: dict, logger) -> dict:
     """One place that logs the verdict (both AI paths share it)."""
     if not result["eligible"]:
@@ -61,7 +70,12 @@ def _log_verdict(result: dict, logger) -> dict:
 
 
 def check_eligibility(web_data, resume_data, candidate_profile, logger,
-                      model="phi4-mini:3.8b-q4_K_M", session_id=None):
+                      model=None, session_id=None):
+
+    # None = the caller did not pass the configured model — use the
+    # single default from app.core.config instead of a second hardcoded
+    # copy that can drift away from it.
+    model = model or OLLAMA_MODEL
 
     prompt = f"""
 You are an intelligent Job Eligibility Checker.
@@ -148,7 +162,6 @@ CANDIDATE PROFILE:
                 "eligibility",
                 prompt,
                 model,
-                AI_BRIDGE_TIMEOUT_SECONDS,
                 cancel_check=lambda: store.is_cancelled(session_id),
             )
             if bridge_content:
@@ -179,14 +192,8 @@ CANDIDATE PROFILE:
         # timeout.
         if not is_available(logger):
             why = (last_error_detail()
-                   or f"not reachable at the configured OLLAMA_HOST")
-            return {
-                "eligible": True,
-                "reason": f"Eligibility check skipped: local AI unavailable "
-                          f"({why}).",
-                "matching_score": None,
-                "skipped": True,
-            }
+                   or "not reachable at the configured OLLAMA_HOST")
+            return _skipped_verdict(why)
         client = get_client()
         response = client.chat(
             model=model,
@@ -231,11 +238,5 @@ CANDIDATE PROFILE:
             # the real cause instead of a generic "unavailable".
             why = (last_error_detail()
                    or f"{type(e).__name__}: {e}")
-            return {
-                "eligible": True,
-                "reason": f"Eligibility check skipped: local AI unavailable "
-                          f"({why}).",
-                "matching_score": None,
-                "skipped": True,
-            }
+            return _skipped_verdict(why)
         raise Exception(f"Local AI eligibility checking failed: {e}") from e

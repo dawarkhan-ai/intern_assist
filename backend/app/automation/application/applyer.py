@@ -38,11 +38,9 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
         else:
             input(message)
 
-    # Model for the AI field mapper (None = built-in default). Passed
+    # Model for the AI field mapper (None = configured default). Passed
     # through from app.config so .env can change it in one place.
     ai_model = model or OLLAMA_MODEL
-
-    last_url = page.url
 
     # The ORIGINAL job-listing page — the form NEVER lives here once it
     # has moved to its own tab. When the caller (the runner, which just
@@ -65,16 +63,14 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
         anymore. Always re-resolve which page holds the form and switch
         to it before scraping.
 
-        The old check was ``url != last_url`` — but right after the
-        Apply click ``last_url`` IS the listing page, and the form tab
-        under the cursor also differs from it, so on the FIRST page the
-        loop fell back to the listing page and the first application
-        page never got filled. Identify the form tab by identity with
-        the LISTING page (never fill there again), not by URL diffing.
+        Identify the form tab by IDENTITY with the LISTING page (never
+        fill there again), not by URL diffing — right after the Apply
+        click a URL diff would point back at the listing page and the
+        first application page never got filled.
 
-        NEW: CLOSED tabs are skipped, and None is returned when the
-        current page is closed too — a form tab that disappears mid-flow
-        usually means the portal closed it right after the final Submit.
+        CLOSED tabs are skipped, and None is returned when the current
+        page is closed too — a form tab that disappears mid-flow usually
+        means the portal closed it right after the final Submit.
         """
         def _alive(pg):
             try:
@@ -180,10 +176,10 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
             ai_output = None
             if remaining_parsed_output is not None:
                 # Fields rule_map could not match go to the AI mapper.
-                # CHANGED — session_id is forwarded so the mapper hands
-                # its prompts to the user's BROWSER (AI bridge → the
-                # user's own Ollama) instead of calling a backend-side
-                # model. See app/services/ai_broker.py.
+                # session_id is forwarded so the mapper hands its prompts
+                # to the user's BROWSER (AI bridge → the user's own
+                # Ollama) instead of calling a backend-side model. See
+                # app/services/ai_broker.py.
                 ai_output = ai_map(
                     remaining_parsed_output,
                     resume_data,
@@ -191,7 +187,14 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
                     model=ai_model,
                     session_id=session_id
                 )
-            mapped_output = merge(rule_output, ai_output)
+            # The rule mapper's residual (fields it could not match AND
+            # that the AI mapper did not take over) is passed through so
+            # merge() can carry it as remaining_web_data — filler's
+            # "unmatched required field" check reads it. Without this,
+            # a required field with no mapped value would never be
+            # reported as failed.
+            mapped_output = merge(rule_output, ai_output,
+                                  remaining_parsed_output)
             logger.info("Matching completed.")
 
             # 3. Autofill (resume only when the upload widget exists).
@@ -236,13 +239,6 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
                 )
                 continue
 
-            if status != 1:
-                logger.error(
-                    "Unknown mandatory status: %r — stopping workflow.",
-                    status,
-                )
-                return False
-
             # Status 1: everything filled — auto-advance to the next page.
             # pick_visible_button picks the visible+enabled Next button;
             # click_next_button itself confirms the page transition.
@@ -264,10 +260,9 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
                 )
                 continue
 
-            # Transition confirmed; brief settle time, then remember the
-            # URL so the next iteration can detect a tab move.
+            # Transition confirmed; brief settle time before the next
+            # scrape (the new page must finish rendering its form).
             page.wait_for_timeout(1500)
-            last_url = page.url
 
         except KeyboardInterrupt:
             # CLI abort (Ctrl+C) — surface as ApplicationCancelled so the
