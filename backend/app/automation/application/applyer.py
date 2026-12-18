@@ -26,7 +26,7 @@ from app.automation.application.app_utility import (
 def run_application_flow(page, resume_data, candidate_profile, logger,
                          resume_path=None, max_pages=15,
                          interact_cb=None, model=None, context=None,
-                         listing_page=None):
+                         listing_page=None, session_id=None):
     def _pause(message):
         if interact_cb is not None:
             # Raises ApplicationCancelled on cancel/timeout — a cancelled
@@ -180,11 +180,16 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
             ai_output = None
             if remaining_parsed_output is not None:
                 # Fields rule_map could not match go to the AI mapper.
+                # CHANGED — session_id is forwarded so the mapper hands
+                # its prompts to the user's BROWSER (AI bridge → the
+                # user's own Ollama) instead of calling a backend-side
+                # model. See app/services/ai_broker.py.
                 ai_output = ai_map(
                     remaining_parsed_output,
                     resume_data,
                     candidate_profile,
-                    model=ai_model
+                    model=ai_model,
+                    session_id=session_id
                 )
             mapped_output = merge(rule_output, ai_output)
             logger.info("Matching completed.")

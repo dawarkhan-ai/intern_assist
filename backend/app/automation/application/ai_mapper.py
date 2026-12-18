@@ -2,19 +2,20 @@ import json
 import logging
 import re
 
-# CHANGED: use the shared Ollama client from app.core.ollama_status —
-# the bare ``ollama.chat()`` helper ignored the configured OLLAMA_HOST
-# and always probed 127.0.0.1:11434 (nothing there inside Docker), so
-# every field looked like "local AI unavailable". The shared module
-# also caches the availability probe so a down model is logged ONCE
-# instead of once per field.
+# CHANGED (local AI placement): the primary inference path is the AI
+# BRIDGE — the user's browser runs the prompt on THEIR OWN Ollama
+# (app/services/ai_broker.py). The backend-side shared client below is
+# only the fallback for a native same-machine deployment.
+from app.core.config import AI_BRIDGE_TIMEOUT_SECONDS
 from app.core.ollama_status import get_client, is_available
+from app.services import ai_broker
+from app.services.session_store import store
 
 logger = logging.getLogger("autofill")
 
 
 def ai_map(remaining_fields, resume_data, candidate_profile,
-           model="phi4-mini:3.8b-q4_K_M"):
+           model="phi4-mini:3.8b-q4_K_M", session_id=None):
 
     # ==========================================
     # 1. NORMALIZE INPUT DATA
@@ -453,17 +454,7 @@ def ai_map(remaining_fields, resume_data, candidate_profile,
 
             }
 
-            # CHANGED: one cached availability check (at most one real
-            # probe per minute) — when the model is down this skips the
-            # LLM step instantly with a single warning in the log
-            # instead of a failed call (and a full timeout) per field.
-            if not is_available(logger):
-
-                value = None
-
-            else:
-
-                prompt = f"""
+            prompt = f"""
 You are a website application form field matching assistant.
 
 TASK:
@@ -495,6 +486,50 @@ STRICT RULES:
 OUTPUT:
 {{"value": null}}
 """
+
+            # CHANGED (local AI placement): PATH 1 — hand the prompt to
+            # the user's BROWSER via the AI bridge; the browser runs it
+            # on their own Ollama and posts the raw answer back. This
+            # is what keeps AI field matching working when the backend
+            # is deployed to the cloud. PATH 2 (fallback, unchanged):
+            # the backend's own Ollama client, used when no browser is
+            # around (CLI runs) or the bridge timed out.
+            bridge_content = None
+            if session_id:
+                bridge_content = ai_broker.request_inference(
+                    session_id,
+                    "field_match",
+                    prompt,
+                    model,
+                    AI_BRIDGE_TIMEOUT_SECONDS,
+                    cancel_check=lambda: store.is_cancelled(session_id),
+                )
+
+            if bridge_content:
+
+                try:
+
+                    result = json.loads(bridge_content)
+
+                    value = result.get("value")
+
+                    if not is_empty(value):
+                        value_source = "llm"
+
+                    else:
+                        value = None
+
+                except Exception as e:
+
+                    logger.warning("AI bridge error on '%s': %s", label, e)
+
+                    value = None
+
+            elif not is_available(logger):
+
+                value = None
+
+            else:
 
                 try:
 
