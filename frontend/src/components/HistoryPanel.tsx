@@ -7,20 +7,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api'
 import { isAuthError, useAuth } from '../useAuth'
+import { formatDateTime, shortUrl } from '../lib/format'
 import { STATUS_LABELS } from '../types'
 import type { ApplicationHistoryItem } from '../types'
-
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleString()
-}
-
-function shortUrl(url: string): string {
-  try {
-    return new URL(url).hostname
-  } catch {
-    return url
-  }
-}
 
 export default function HistoryPanel({ onOpenRun }: { onOpenRun?: (sessionId: string) => void }) {
   const { logout } = useAuth()
@@ -81,7 +70,7 @@ export default function HistoryPanel({ onOpenRun }: { onOpenRun?: (sessionId: st
             <tbody>
               {items.map((item: ApplicationHistoryItem) => (
                 <tr key={item.session_id}>
-                  <td className="nowrap">{formatDate(item.created_at)}</td>
+                  <td className="nowrap">{formatDateTime(item.created_at)}</td>
                   <td>
                     <a href={item.job_url} target="_blank" rel="noreferrer">
                       {shortUrl(item.job_url)}

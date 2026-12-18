@@ -8,6 +8,7 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { api } from '../api'
+import { shortUrl } from '../lib/format'
 import { isTerminal, STATUS_LABELS } from '../types'
 import type { Run } from '../types'
 
@@ -23,21 +24,9 @@ interface StartFormProps {
   queueIds: string[]
   /** NEW — a batch was submitted: remember its session ids in App. */
   onQueueStart: (ids: string[]) => void
-  /** true when the visitor is not logged in — runs belong to a user
-   *  account now (they read that user's profile/resume), so the queue
-   *  is disabled and a log-in notice is shown. */
-  requiresLogin?: boolean
 }
 
-function shortUrl(url: string): string {
-  try {
-    return new URL(url).hostname
-  } catch {
-    return url
-  }
-}
-
-export default function StartForm({ onOpenRun, queueIds, onQueueStart, requiresLogin = false }: StartFormProps) {
+export default function StartForm({ onOpenRun, queueIds, onQueueStart }: StartFormProps) {
   const [urls, setUrls] = useState<string[]>([])
   const [input, setInput] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -111,18 +100,11 @@ export default function StartForm({ onOpenRun, queueIds, onQueueStart, requiresL
         <button
           className="btn btn-ghost"
           type="submit"
-          disabled={!trimmed || invalid || duplicate || full || requiresLogin}
+          disabled={!trimmed || invalid || duplicate || full}
         >
           + Add
         </button>
       </form>
-      {requiresLogin && (
-        <p className="field-error" role="alert">
-          Runs belong to a registered account now — log in (or sign up) to
-          start the queue. Your profile, resume and history live in the
-          database.
-        </p>
-      )}
       {invalid && (
         <p className="field-error">The URL should start with http:// or https://</p>
       )}
@@ -153,7 +135,7 @@ export default function StartForm({ onOpenRun, queueIds, onQueueStart, requiresL
           className="btn btn-primary"
           type="button"
           onClick={() => startBatch.mutate()}
-          disabled={urls.length === 0 || startBatch.isPending || requiresLogin}
+          disabled={urls.length === 0 || startBatch.isPending}
         >
           {startBatch.isPending
             ? 'Starting…'

@@ -31,7 +31,7 @@ export interface RunResult {
 export interface Run {
   id: string
   url: string
-  /** UUID of the owning user — null for anonymous (legacy) runs. */
+  /** UUID of the owning user. */
   user_id: string | null
   status: RunStatus
   current_page: number | null
@@ -61,10 +61,6 @@ export interface HealthResponse {
   /** NEW — "connected" | "unavailable" */
   database?: string
   auth?: string
-}
-
-export interface StartRunInput {
-  url: string
 }
 
 // ----- NEW — auth -----
