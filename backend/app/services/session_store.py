@@ -7,9 +7,9 @@ This module keeps that state in memory, in a thread-safe registry:
     session = {
         "id":            short unique id,
         "url":           job URL the run was started with,
-        "user_id":       owning user's UUID (None = legacy anonymous run),
-        "status":        pending | running | awaiting_manual_action |
-                         completed | failed | cancelled,
+        "user_id":       owning user's UUID,
+        "status":        pending | queued | running | awaiting_manual_action
+                         | completed | failed | cancelled,
         "current_page":  which application page the flow is on,
         "last_message":  newest human-readable progress line,
         "error":         exception text when status == failed,
@@ -24,13 +24,13 @@ thread blocks in ``wait_for_resume()`` while the flow waits for manual
 fields, and an API call to ``resume_session()`` / ``cancel_session()``
 lets it continue or abort.
 
-NEW — Neon persistence & ownership:
 * Sessions carry the ``user_id`` of the authenticated user that started
-  them; the API uses ``owns_session()`` so users can only see/resume/
-  cancel their own runs (anonymous runs keep the old shared behaviour
-  for the legacy local UI).
+  them; ``owns_session()`` makes a session visible ONLY to its owner.
 * Every create/update is mirrored into the ``application_history`` table
-  (best-effort — if Neon is down the in-memory store keeps working).
+  (best-effort — if PostgreSQL is down the in-memory store keeps
+  working), and terminal sessions are evicted from memory after a while
+  (the database mirror is then the read-only source of truth), so a
+  long-lived backend does not grow without bound.
 """
 
 import threading
@@ -56,6 +56,12 @@ TERMINAL_STATUSES = {COMPLETED, FAILED, CANCELLED}
 RESUMED = "resumed"
 TIMEOUT = "timeout"
 
+# A terminal session is dropped from MEMORY once it has been settled for
+# this long; the application_history mirror keeps serving it read-only.
+TERMINAL_SESSION_TTL_SECONDS = 3600
+# Progress log is capped — a long form can emit hundreds of messages.
+MAX_EVENTS_PER_SESSION = 300
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -65,22 +71,16 @@ class UnknownSessionError(KeyError):
     """Raised when an operation references a session id that does not exist."""
 
 
-class SessionOwnershipError(PermissionError):
-    """Raised when a user accesses a session owned by someone else."""
-
-
 def owns_session(session: dict, user_id: str | None) -> bool:
     """True if ``user_id`` may access ``session``.
 
-    Rules: a session with an owner is only visible to that owner; a
-    session without an owner (legacy anonymous run from before the auth
-    integration) keeps the old behaviour and is visible to everyone, so
-    the existing UI/CLI flow is not broken.
+    Every run belongs to the authenticated user that started it, so a
+    session is visible ONLY to its owner. (The old anonymous-run branch
+    is gone: the API and the runner both require a user_id.)
     """
     owner = session.get("user_id")
-    if owner is None:
-        return True
-    return user_id is not None and str(owner) == str(user_id)
+    return owner is not None and user_id is not None \
+        and str(owner) == str(user_id)
 
 
 class SessionStore:
@@ -91,6 +91,31 @@ class SessionStore:
         self._resume_events = {}   # session id -> threading.Event
         self._outcomes = {}        # session id -> RESUMED / CANCELLED
         self._lock = threading.RLock()
+
+    # -----------------------------------------------------------
+    # Eviction (terminal sessions live in the DB mirror afterwards)
+    # -----------------------------------------------------------
+    def _evict_settled_locked(self) -> None:
+        """Drop terminal sessions that settled long ago — otherwise the
+        registry (and its per-session event log) grows forever in a
+        long-lived backend process. The database mirror already holds
+        every field a read-only client needs."""
+        now = datetime.now(timezone.utc)
+        expired = []
+        for session_id, session in self._sessions.items():
+            if session["status"] not in TERMINAL_STATUSES:
+                continue
+            try:
+                settled_at = datetime.fromisoformat(session["updated_at"])
+            except (TypeError, ValueError):
+                continue
+            if (now - settled_at).total_seconds() \
+                    >= TERMINAL_SESSION_TTL_SECONDS:
+                expired.append(session_id)
+        for session_id in expired:
+            self._sessions.pop(session_id, None)
+            self._resume_events.pop(session_id, None)
+            self._outcomes.pop(session_id, None)
 
     # -----------------------------------------------------------
     # CRUD
@@ -114,6 +139,7 @@ class SessionStore:
             "events": [{"at": _now(), "message": message}],
         }
         with self._lock:
+            self._evict_settled_locked()
             self._sessions[session_id] = session
             self._resume_events[session_id] = threading.Event()
             self._outcomes[session_id] = None
@@ -124,14 +150,22 @@ class SessionStore:
         with self._lock:
             if session_id not in self._sessions:
                 raise UnknownSessionError(session_id)
-            return dict(self._sessions[session_id])
+            snapshot = dict(self._sessions[session_id])
+            # Copy the mutable event list too — callers must never be able
+            # to corrupt the live session through the returned snapshot.
+            snapshot["events"] = list(snapshot["events"])
+            return snapshot
 
     def list_sessions(self, user_id: str | None = None,
                       owned_only: bool = False) -> list:
         """All sessions, or (``owned_only=True``) only those owned by
         ``user_id`` — used by GET /applications when a JWT is supplied."""
         with self._lock:
-            sessions = [dict(s) for s in self._sessions.values()]
+            self._evict_settled_locked()
+            sessions = [
+                {**s, "events": list(s["events"])}
+                for s in self._sessions.values()
+            ]
         if owned_only and user_id is not None:
             sessions = [s for s in sessions
                         if str(s.get("user_id")) == str(user_id)]
@@ -154,6 +188,8 @@ class SessionStore:
             if message is not None:
                 session["last_message"] = message
                 session["events"].append({"at": _now(), "message": message})
+                if len(session["events"]) > MAX_EVENTS_PER_SESSION:
+                    del session["events"][:-MAX_EVENTS_PER_SESSION]
             if page is not None:
                 session["current_page"] = page
             if error is not None:

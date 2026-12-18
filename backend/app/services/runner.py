@@ -6,8 +6,8 @@ Flow:
 
     1. Setup          open the job page in Chrome (visible window)
     2. Job details    jd_scrap → jd_parse (title, description, Apply button)
-    3. Data           load resume.json + candidate_profile.json (storage.py;
-                      NEW: per-user rows from Neon when user_id is given)
+    3. Data           the logged-in user's structured profile + parsed
+                      resume rows from PostgreSQL (storage.py)
     4. Eligibility    local AI check — the prompt goes to the user's
                       BROWSER (AI bridge) and runs on THEIR OWN Ollama;
                       the backend-side client is only a fallback.
@@ -225,10 +225,9 @@ def run_job_application(url: str, session_id: str | None = None,
     """Run the full scrape → eligibility → apply flow for one job URL.
 
     Returns a summary dict. Progress (and pauses) are reported to the
-    session store when ``session_id`` is given; without a session id it
-    behaves like the CLI runner. ``user_id`` is required — the candidate
-    data comes from that user's database rows (the legacy file fallback
-    was removed). Raises on failure (the caller records the error).
+    session store when ``session_id`` is given. ``user_id`` is required —
+    the candidate data comes from that user's database rows. Raises on
+    failure (the caller records the error).
     """
     logger = logger or get_logger()
 
@@ -312,7 +311,7 @@ def run_job_application(url: str, session_id: str | None = None,
             # while the automation happily fills forms. Whenever the VNC
             # share is up the browser MUST be headed, whatever
             # HEADLESS_BROWSER says.
-            headed = HEADLESS_BROWSER is False or vnc_handle is not None
+            headed = not HEADLESS_BROWSER or vnc_handle is not None
             # Per-run launch args: the base flags plus the watcher's CDP
             # endpoint (localhost-only, inside the run's own browser).
             launch_args = list(_BROWSER_LAUNCH_ARGS)
@@ -329,14 +328,14 @@ def run_job_application(url: str, session_id: str | None = None,
                 try:
                     browser = p.chromium.launch(
                         channel="chrome",
-                        headless=headed is False,
+                        headless=not headed,
                         args=launch_args,
                         env=launch_env,
                     )
                     logger.info("Browser: Google Chrome.")
                 except Exception:
                     browser = p.chromium.launch(
-                        headless=headed is False,
+                        headless=not headed,
                         args=launch_args,
                         env=launch_env,
                     )
@@ -487,10 +486,16 @@ def run_job_application(url: str, session_id: str | None = None,
                 #    the Chrome window stayed open after the submit.
                 _close_quietly(context, "browser context")
                 _close_quietly(browser, "browser")
-                # NEW — the session's VNC pair goes down with the browser;
-                # a still-open noVNC view in the frontend simply sees the
-                # stream end (and the run is terminal in the store).
-                if vnc_handle is not None:
+                # The session's VNC pair goes down with the browser —
+                # UNCONDITIONALLY (not only when this run started it):
+                # the API's self-heal path (browser_router) can start a
+                # pair AFTER start_session_vnc() returned None, and that
+                # pair would otherwise leak its Xvfb/x11vnc processes and
+                # reserve the display number forever. Tearing down a
+                # session without a pair is a no-op. A still-open noVNC
+                # view in the frontend simply sees the stream end (and
+                # the run is terminal in the store).
+                if session_id:
                     vnc_manager.stop_session_vnc(session_id)
 
         if session_id:
@@ -527,24 +532,3 @@ def run_job_application(url: str, session_id: str | None = None,
                 message=f"Run failed: {exc}",
             )
         raise
-
-
-# ---------------------------------------------------------------
-# CLI mode — for local testing without the API server.
-# ---------------------------------------------------------------
-def main() -> None:
-    url = input("Enter Application URL: ")
-    run_job_application(url)
-    print("Run finished.")
-
-
-if __name__ == "__main__":
-    from app.core.logging_utils import setup_logging
-
-    setup_logging()
-    try:
-        main()
-    except ApplicationCancelled as exc:
-        print(f"Stopped: {exc}")
-    except Exception as exc:  # noqa: BLE001 — CLI behaviour
-        print("Exception caught:", exc)
