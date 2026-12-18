@@ -38,7 +38,7 @@ PORTAL_CONFIG = {
     # the exact selector of THIS page's file input.
     "generic_resume_file_input": "input[type='file']",
     "uploaded_file_name": ".has-resume .uploadedFileName",
-    "download_file_link": ".has-resume a.downloadFileref]",
+    "download_file_link": ".has-resume a.downloadFileref\u005bhref\u005d",
     "email_edit_button": "button.communication-channel__value-email-edit",
     "resume_max_mb": 1,
     "resume_allowed_extensions": (".doc", ".docx", ".html", ".pdf", ".txt"),
@@ -1093,8 +1093,8 @@ def _click_first_visible(page, selector, timeout_ms=4000):
 # scraped selectors can go stale while a perfectly ordinary
 # "Apply now" button sits on the page.
 _GENERIC_APPLY_SELECTORS = [
-    '[href*="/apply"]',
-    '[href*="/Apply"]',
+    'a\u005bhref*="/apply"\u005d',
+    'a\u005bhref*="/Apply"\u005d',
     'button:has-text("Apply now")',
     'a:has-text("Apply now")',
     '[role="button"]:has-text("Apply now")',
@@ -1140,7 +1140,7 @@ def _apply_action_selectors(action):
     url = action.get("url")
     tag = (action.get("tag") or "").lower()
     if url and tag == "a":
-        selectors.append(f'[href="{_css_attr_escape(url)}"]')
+        selectors.append(f'a\u005bhref="{_css_attr_escape(url)}"\u005d')
 
     # 4. Text — the tag's own engine first, then the generic tags.
     text = str(action.get("text") or "").strip()
