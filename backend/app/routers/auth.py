@@ -13,7 +13,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core import security as auth_utils
@@ -43,6 +43,13 @@ def signup(payload: UserCreate, db: Session = Depends(get_db)) -> User:
     try:
         user = create_user(db, email, hashed, payload.full_name)
         db.flush()
+    except IntegrityError as exc:
+        # Two concurrent signups for the same email — the unique
+        # constraint fired AFTER the pre-check above. That is a 409,
+        # not a "database unavailable" 503.
+        logger.info("signup race on %s: %s", email, exc)
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "An account with this email already exists.")
     except SQLAlchemyError as exc:
         logger.warning("signup failed: %s", exc)
         raise HTTPException(503, "Database unavailable — try again later.")

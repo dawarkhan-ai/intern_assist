@@ -194,7 +194,9 @@ def _personal_dict_from_info(info: ProfileInfo) -> dict:
 def _write_profile_personal(db: Session, uid: uuid.UUID,
                             personal: dict) -> None:
     """personal_information dict → profile_infos row + profile_extras
-    rows (for keys with no dedicated column)."""
+    rows (for keys with no dedicated column). Only called when the
+    payload actually contains personal_information — a PUT that omits
+    the section must not wipe the stored extras."""
     info = db.scalar(select(ProfileInfo).where(ProfileInfo.user_id == uid))
     if info is None:
         info = ProfileInfo(user_id=uid)
@@ -311,8 +313,11 @@ def _write_profile_sections(db: Session, uid: uuid.UUID,
             ),
         )
 
-    answers = profile.get("application_answers") or {}
-    if isinstance(answers, dict):
+    answers = profile.get("application_answers")
+    # Only replace when the payload carries the section — a PUT that
+    # omits application_answers must not silently wipe the user's saved
+    # answers (partial-update semantics match the other sections).
+    if "application_answers" in profile and isinstance(answers, dict):
         db.execute(delete(ProfileAnswer).where(ProfileAnswer.user_id == uid))
         for question, answer in answers.items():
             db.add(ProfileAnswer(
@@ -409,9 +414,8 @@ def store_profile(user_id: str | uuid.UUID, profile: dict) -> dict | None:
     try:
         with session_scope() as db:
             personal = profile.get("personal_information")
-            if not isinstance(personal, dict):
-                personal = {}
-            _write_profile_personal(db, uid, personal)
+            if isinstance(personal, dict):
+                _write_profile_personal(db, uid, personal)
             _write_profile_sections(db, uid, profile)
         return profile_as_dict(user_id)
     except Exception as exc:  # noqa: BLE001

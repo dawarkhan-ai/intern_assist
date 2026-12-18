@@ -32,4 +32,3 @@ def get_db() -> Iterator[Session]:
 
 # Re-exported for convenience so routers import dependencies from one place.
 get_current_user = auth_utils.get_current_user
-get_optional_user = auth_utils.get_optional_user
