@@ -4,10 +4,23 @@ The user uploads only the original PDF — this module turns it into the
 structured ``resume.json``-shaped data without any manual JSON editing:
 
     1. raw text   — PyMuPDF (fitz) extracts the PDF's plain text
-    2. structure  — the local Ollama model turns that text into the
-                    JSON shape the eligibility checker and the filler
-                    already consume (personal_information, education,
-                    skills, experience, projects, certifications…)
+    2. structure  — the resume JSON is built from that text
+
+CHANGED (local AI placement): step 2 no longer runs on the backend.
+The local Ollama model lives on the USER'S machine, so the BROWSER
+does the inference (frontend/src/lib/localAI.ts → parseResumeText)
+and posts the structured result back via POST /me/resume/parse
+{"resume": …}. This module now provides:
+
+* ``extract_pdf_text``      — step 1 (plain text, NOT AI), used by the
+                              upload endpoint to store the raw text
+                              with parse_status="pending".
+* ``shape_parsed_resume``   — validates + normalises the browser's
+                              JSON before it is stored.
+* ``parse_resume``          — the LEGACY full backend-side pipeline
+                              (text + Ollama). Kept as the fallback
+                              for a native same-machine deployment
+                              (POST /me/resume/parse without a body).
 
 The raw text and the parse outcome are stored alongside the parsed
 JSON (``extracted_resumes`` table) so the AI evaluation step can reuse
@@ -331,6 +344,22 @@ def _parse_json_block(content: str) -> dict:
     if not match:
         raise ValueError("The model did not return a JSON object.")
     return json.loads(match.group(0))
+
+
+def shape_parsed_resume(result) -> dict:
+    """Validate + normalise the BROWSER's parsed resume before it is
+    stored (POST /me/resume/parse {"resume": …}). Raises ValueError
+    when the payload is not usable — the endpoint turns that into a
+    parse_status="failed" row instead of a 400, so the raw text is
+    never lost."""
+    if not isinstance(result, dict):
+        raise ValueError("The parsed resume must be a JSON object.")
+    shaped = _shape(result)
+    if not _looks_parsed(shaped):
+        raise ValueError(
+            "The parsed resume has no usable data (no name, skill or "
+            "experience entry).")
+    return shaped
 
 
 def parse_resume(content: bytes, model: str | None = None) -> dict:
