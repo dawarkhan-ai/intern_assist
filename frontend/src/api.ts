@@ -9,6 +9,8 @@
  */
 
 import type {
+  AIBridgeAnswerResponse,
+  AIBridgeNextResponse,
   ApplicationHistoryItem,
   AIEvaluation,
   BatchStartResponse,
@@ -220,8 +222,19 @@ export const api = {
       body: JSON.stringify({ resume }),
     }),
 
-  /** NEW — POST /me/resume/parse — re-run the automatic parse of the
-   *  current resume PDF (e.g. after the local model was down). */
+  /** NEW — POST /me/resume/parse — CHANGED: with a body it stores the
+   *  resume the BROWSER parsed with the user's own local Ollama
+   *  (primary path). Without a body the backend falls back to its own
+   *  server-side parse (native same-machine setups only). */
+  storeParsedResume: (resume: Record<string, unknown>) =>
+    request<ExtractedResumeResponse>('/me/resume/parse', {
+      method: 'POST',
+      body: JSON.stringify({ resume }),
+    }),
+
+  /** LEGACY fallback — POST /me/resume/parse without a body: the
+   *  backend runs its own server-side parse (only useful when the
+   *  backend can reach the model itself). */
   reparseResume: () =>
     request<ExtractedResumeResponse>('/me/resume/parse', { method: 'POST' }),
 
@@ -240,6 +253,25 @@ export const api = {
   attachBrowser: (id: string) =>
     request<BrowserStatusResponse>(`/applications/${id}/browser/attach`, {
       method: 'POST',
+    }),
+
+  // ---------------------------------------------------------------
+  // NEW — AI bridge (local AI inference in THIS browser)
+  // ---------------------------------------------------------------
+  /** GET /applications/{id}/ai/next — the next inference task the
+   *  backend parked for the user's browser (null when none). */
+  nextAiTask: (id: string) =>
+    request<AIBridgeNextResponse>(`/applications/${id}/ai/next`),
+
+  /** POST /applications/{id}/ai/answer — deliver the local Ollama's
+   *  RAW reply for one bridge task. The backend parses it. */
+  answerAiTask: (
+    id: string,
+    body: { task_id: string; answer: string },
+  ) =>
+    request<AIBridgeAnswerResponse>(`/applications/${id}/ai/answer`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 }
 

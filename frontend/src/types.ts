@@ -102,7 +102,9 @@ export interface ExtractedResumeResponse {
   extracted_at: string | null
   /** NEW — automatic parse info (from the uploaded PDF) */
   raw_text?: string
-  /** "manual" | "parsed" | "failed" */
+  /** "manual" | "parsed" | "failed" | "pending"
+   *  CHANGED — "pending" = the raw text is stored and the browser is
+   *  expected to parse it with the user's local Ollama. */
   parse_status?: string
   parse_error?: string | null
 }
@@ -156,6 +158,32 @@ export interface BrowserStatusResponse {
   height: number | null
   enabled: boolean
   reason: string | null
+}
+
+// ----- NEW — AI bridge (local AI inference in THIS browser) -----
+
+/** One parked inference request the backend waits on. The browser
+ *  runs `prompt` on the user's own Ollama and posts the raw reply
+ *  back (POST /applications/{id}/ai/answer). */
+export interface AIBridgeTask {
+  id: string
+  /** "eligibility" | "field_match" — informational; the prompt is
+   *  self-contained and the reply is raw model output either way. */
+  kind: string
+  prompt: string
+  /** Model name the backend suggests (usually the backend's
+   *  OLLAMA_MODEL). The browser may substitute its own via
+   *  VITE_OLLAMA_MODEL. */
+  model: string
+  created_at: number
+}
+
+export interface AIBridgeNextResponse {
+  task: AIBridgeTask | null
+}
+
+export interface AIBridgeAnswerResponse {
+  ok: boolean
 }
 
 // ----- Status groups -----
