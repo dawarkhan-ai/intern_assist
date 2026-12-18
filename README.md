@@ -1,5 +1,44 @@
 # Intern Assist — Setup Guide
 
+## Architecture — where the Local AI runs
+
+Intern Assist's AI model (Ollama) runs on **the user's own computer**,
+and the **browser does all AI inference** — no matter where the
+frontend or the backend are hosted:
+
+```text
+Frontend (Browser)
+      |
+      ├──────> Cloud Backend      — app data: auth, profile, resume
+      |                             storage, runs, history (PostgreSQL)
+      |
+      └──────> Local AI (Ollama)  — ALL inference: resume parsing,
+                                    eligibility check, form field
+                                    matching
+```
+
+* The frontend talks to the cloud backend for normal application data.
+* The frontend sends inference requests to the local AI (Ollama) on
+  the same machine the browser runs on (`frontend/src/lib/localAI.ts`).
+* The AI response comes back to the frontend.
+* When the backend needs the result (eligibility verdict, field
+  mappings, parsed resume), the frontend sends it back to the backend.
+
+How each AI feature flows now:
+
+| Feature | Before | Now |
+|---|---|---|
+| Resume parsing | backend called Ollama | backend extracts raw PDF text (PyMuPDF, not AI) → **browser** parses it with the user's Ollama → result stored via `POST /me/resume/parse {"resume": …}` |
+| Eligibility check (during a run) | backend called Ollama | backend parks the prompt (AI bridge) → **browser** runs it on the user's Ollama → answer posted back via `POST /applications/{id}/ai/answer` |
+| Form field matching (during a run) | backend called Ollama | same AI bridge, one prompt per unmatched field |
+| AI status chip | backend probed Ollama | **browser** probes Ollama directly (`hooks/useLocalAIStatus.ts`) |
+
+The backend-side Ollama client still exists but is only a **fallback**
+(useful when the backend runs natively on the same machine as the
+model, or for CLI runs). If the browser does not answer within
+`AI_BRIDGE_TIMEOUT_SECONDS`, the run falls back / skips the AI step —
+it never hangs.
+
 ## 1. Project Structure
 
 ```text
@@ -7,13 +46,31 @@ intern_assist/                 # Repository root
 │
 ├── .gitignore
 ├── README.md
+├── LOCAL_REPO_UPDATE_STEPS.md # step-by-step sync for an existing local clone
 ├── docker-compose.yml
 │
 ├── backend/
-|    |--
+│   ├── app/
+│   │   ├── core/              # config, logging, security, ollama_status (fallback client)
+│   │   ├── services/
+│   │   │   ├── ai_broker.py   # NEW — AI bridge: parks prompts for the browser
+│   │   │   ├── runner.py      # end-to-end run orchestration
+│   │   │   └── ...
+│   │   ├── automation/
+│   │   │   ├── job_details/eligibility_checker.py   # bridge → local AI
+│   │   │   └── application/ai_mapper.py             # bridge → local AI
+│   │   ├── routers/           # auth, user_data (+ AI bridge endpoints in main.py)
+│   │   └── ...
+│   └── ...
 │
 └── frontend/
-    |---
+    ├── src/
+    │   ├── lib/localAI.ts             # NEW — Ollama client IN the browser
+    │   ├── hooks/useAIBridge.ts       # NEW — relays backend AI tasks to local Ollama
+    │   ├── hooks/useLocalAIStatus.ts  # NEW — header chip probes Ollama directly
+    │   ├── components/MyDataPanel.tsx # local-AI resume parse flow
+    │   └── ...
+    └── ...
 
 ```
 
@@ -169,10 +226,13 @@ Configure `backend/.env`:
 ```env
 DATABASE_URL=your_postgresql_connection_string
 JWT_SECRET_KEY=your_strong_secret_key
-OLLAMA_HOST=http://<windows-ip>:11434
 ```
 
-See Section 6 for how to find `<windows-ip>`. Keep `.env` private. Never commit it to Git.
+Keep `.env` private. Never commit it to Git.
+
+> The old `OLLAMA_HOST` setting is no longer required for the primary
+> AI path — the browser talks to Ollama directly. Leave `OLLAMA_HOST`
+> blank unless you want to configure the backend-side FALLBACK client.
 
 **Important:** Neon requires SSL. Its connection string should include `sslmode=require`. The backend also handles this automatically if it is missing.
 
@@ -226,94 +286,88 @@ Migration `0003` converts the older JSONB profile/resume storage into structured
 
 > For an existing database, check its current schema and Alembic revision before applying migrations. Avoid mixing automatic schema creation and migration workflows without understanding the current database state.
 
-## 6. Local AI Setup — Ollama on Windows (Required for Automatic Resume Parsing)
+## 6. Local AI Setup — Ollama on the User's Computer (Required)
 
-The backend runs inside a Docker container in WSL2. For the container to reach Ollama on Windows, all four steps below are required. Without them, resume upload shows **"Automatic parse failed — Local AI could not structure this resume"** and the AI chip in the header stays red.
+**CHANGED — the AI now runs in the user's BROWSER.** The frontend page
+calls the Ollama on the same machine directly, so:
 
-### 6.1 Expose Ollama to the Network
+* No "Expose Ollama to the network" is required for the primary path.
+* No Windows firewall rule and no WSL2 gateway IP are required for the
+  primary path.
+* The model must simply be running and pulled **on the machine where
+  the browser runs**.
 
-Ollama listens on `127.0.0.1` by default, which is unreachable from Docker.
+### 6.1 Install and Pull the Model
 
-- Ollama tray icon → **Settings → turn ON "Expose Ollama to the network"**
-- Or set the Windows environment variable `OLLAMA_HOST=0.0.0.0`
-
-Then **fully quit Ollama from the tray and start it again** — the setting only takes effect after a restart.
-
-Verify on the host (Windows CMD):
-
-```cmd
-netstat -ano | findstr 11434
-```
-
-Expected output:
-
-```text
-TCP    0.0.0.0:11434          0.0.0.0:0              LISTENING       <pid>
-TCP    [::]:11434             [::]:0                 LISTENING       <pid>
-```
-
-If it shows `127.0.0.1:11434` instead, Ollama was not restarted after the settings change.
-
-### 6.2 Pull the Model
-
-In Windows CMD:
+On the user's computer (Windows CMD or any OS):
 
 ```cmd
 ollama pull phi4-mini:3.8b-q4_K_M
 ```
 
-Verify in the browser: `http://localhost:11434` must say **"Ollama is running"**.
+Verify in the local browser: `http://localhost:11434` must say
+**"Ollama is running"**.
 
-### 6.3 Allow Port 11434 in Windows Firewall
+### 6.2 Frontend Environment
 
-Open CMD as Administrator:
-
-```cmd
-netsh advfirewall firewall add rule name="Ollama 11434" dir=in action=allow protocol=TCP localport=11434
-```
-
-Verify the rule exists (normal CMD):
-
-```cmd
-netsh advfirewall firewall show rule name="Ollama 11434"
-```
-
-### 6.4 Point the Backend at Windows
-
-Because Docker Engine runs directly inside WSL2, `host.docker.internal` does not reliably reach Windows. Instead, find the Windows-side gateway IP from Ubuntu:
-
-```bash
-ip route | grep default
-```
-
-Output example:
-
-```text
-default via 172.21.208.1 dev eth0 proto kernel onlink
-```
-
-Use that IP in `backend/.env`:
+`frontend/.env` (see `frontend/.env.example`):
 
 ```env
-OLLAMA_HOST=http://172.21.208.1:11434
+VITE_API_URL=http://localhost:8000
+VITE_OLLAMA_URL=http://localhost:11434
+VITE_OLLAMA_MODEL=phi4-mini:3.8b-q4_K_M
 ```
 
-Then restart the backend:
+The header AI chip probes Ollama **from the browser** every 15 s:
+green ("AI: ready") = server up + model pulled; hover it for the exact
+reason when it is red.
 
-```bash
-docker compose down
-docker compose up -d
+### 6.3 CORS — required when the frontend is hosted remotely
+
+Ollama answers browser requests only from allowed origins. From
+`http://localhost:5173` this works out of the box. When the frontend
+is hosted on a remote origin (e.g. `https://your-app.example.com`),
+set the environment variable on the machine running Ollama:
+
+```cmd
+setx OLLAMA_ORIGINS "*"
 ```
 
-Verify from inside the container:
+Then fully quit Ollama from the tray and start it again (the setting
+only takes effect after a restart).
 
-```bash
-docker compose exec backend sh -c "curl -s --max-time 3 http://172.21.208.1:11434"
-```
+**Mixed-content note:** a page served over HTTPS may call
+`http://localhost:11434` — Chrome and Edge allow loopback addresses
+(Firefox/Safari differ by version). If the AI chip stays red only on
+a hosted HTTPS frontend, open the app over HTTP locally or use a
+browser that allows loopback requests; the rest of the app keeps
+working (AI steps are skipped with a warning).
 
-Expected output: **Ollama is running**.
+### 6.4 How the run-time inference works (AI bridge)
 
-> **Note:** The gateway IP can change after a Windows restart. If resume parsing suddenly stops working, re-run `ip route | grep default`, update `OLLAMA_HOST` in `backend/.env`, and run `docker compose up -d` again.
+During a run the backend builds the prompts exactly as before, but
+parks them in the AI broker (`backend/app/services/ai_broker.py`) and
+blocks the run thread:
+
+1. The open frontend tab polls `GET /applications/{id}/ai/next`.
+2. It runs the prompt on the user's local Ollama (`lib/localAI.ts`).
+3. It posts the raw reply to `POST /applications/{id}/ai/answer`.
+4. The run thread wakes up and parses the answer like any Ollama
+   response.
+
+If the tab is closed or the local AI is down, the task times out
+(`AI_BRIDGE_TIMEOUT_SECONDS`, default 90 s) and the run falls back to
+the backend-side Ollama client (native setups) or skips the AI step —
+the run never hangs. **Keep the app tab open during runs** so the
+bridge can answer.
+
+### 6.5 Legacy backend-side fallback (optional)
+
+If the backend runs natively on the same machine as Ollama, the old
+backend-side client still works as a fallback: set `OLLAMA_HOST` in
+`backend/.env` if needed (blank = auto-detect). From a cloud backend
+this fallback is simply unreachable and is skipped — the browser path
+is the primary one.
 
 ## 7. Run the Backend
 
@@ -398,7 +452,10 @@ npm.cmd run dev
 | Swagger Docs | http://localhost:8000/docs |
 | Health Check | http://localhost:8000/health |
 
-The frontend header shows the AI status. After a correct Ollama setup, the AI chip turns green within ~15 seconds of the backend starting.
+The frontend header shows the AI status, probed DIRECTLY against the
+user's Ollama from the browser (15 s cadence) — it turns green as soon
+as Ollama on this computer answers and the model is pulled. It does
+not depend on the backend for the AI status any more.
 
 ## 10. Database Storage Overview
 
@@ -430,28 +487,55 @@ Intern Assist uses structured PostgreSQL tables instead of storing the complete 
 
 ## 11. Troubleshooting — Local AI Unreachable
 
-### "Automatic parse failed — Ollama is not reachable"
+The AI chip (header) is the fastest diagnosis — it probes the user's
+Ollama directly from the browser and shows the exact reason in its
+tooltip.
 
-Check each step in order:
+### The AI chip says "unavailable"
+
+| Check | How | Expected |
+|---|---|---|
+| Ollama running on the user's computer | open `http://localhost:11434` in the local browser | "Ollama is running" |
+| Model pulled | `ollama list` | `phi4-mini:3.8b-q4_K_M` present |
+| Frontend env | `frontend/.env` | `VITE_OLLAMA_URL` / `VITE_OLLAMA_MODEL` correct |
+| CORS (remote frontend only) | browser DevTools console | no `Failed to fetch` CORS error — else set `OLLAMA_ORIGINS="*"` on the Ollama machine and restart it |
+| Mixed content (HTTPS frontend) | browser DevTools console | no mixed-content block — Chrome/Edge allow `http://localhost` from HTTPS pages; other browsers may not |
+
+### Resume upload says "Local AI parse failed"
+
+The PDF and its raw text were still stored (`parse_status: failed` or
+`pending`). Fix the local AI per the table above, then press
+**"Parse with local AI"** in My data — no re-upload needed.
+
+### A run log says "no browser answer within 90 s"
+
+The backend asked the AI bridge but no tab answered:
+
+- Keep the frontend tab OPEN during runs (the bridge needs it).
+- Check the chip is green (local Ollama reachable from this browser).
+- Slow machines may need a larger `AI_BRIDGE_TIMEOUT_SECONDS` in
+  `backend/.env`.
+
+### Legacy fallback checks (backend-side Ollama only)
+
+Only relevant when the backend runs natively on the same machine as
+the model and you configured `OLLAMA_HOST`:
 
 | Check | Command | Expected |
 |---|---|---|
-| Ollama running on Windows | `netstat -ano \| findstr 11434` | `0.0.0.0:11434 LISTENING` |
-| Model pulled | Windows CMD: `ollama list` | `phi4-mini:3.8b-q4_K_M` present |
-| Firewall rule exists | `netsh advfirewall firewall show rule name="Ollama 11434"` | Rule details shown |
-| Windows IP unchanged | Ubuntu: `ip route \| grep default` | Same IP as in `backend/.env` |
-| Container → Ollama | `docker compose exec backend sh -c "curl -s --max-time 3 http://<windows-ip>:11434"` | `Ollama is running` |
-
-- If the error message says **"model … is not pulled yet"**, the network is fine — only run `ollama pull phi4-mini:3.8b-q4_K_M` again.
-- If `netstat` shows `127.0.0.1:11434` instead of `0.0.0.0:11434`, Ollama was not restarted after enabling "Expose Ollama to the network" — quit it from the tray and start it again.
+| Backend container → Ollama | `docker compose exec backend sh -c "curl -s --max-time 3 http://<host>:11434"` | `Ollama is running` |
+| Windows gateway IP unchanged | Ubuntu: `ip route \| grep default` | same IP as in `backend/.env` |
 
 ## 12. Important Notes
 
+- The LOCAL AI (Ollama) runs on the user's computer and the BROWSER
+  does the inference — see the Architecture section and Section 6.
+- The backend-side Ollama client is only a fallback; `OLLAMA_HOST` is
+  optional now.
 - Backend runs inside a Linux Docker container through WSL2.
 - Frontend runs natively on Windows.
 - Docker provides Xvfb, x11vnc and noVNC for remote browser control.
 - Windows `.venv` is not required inside Docker.
 - Docker Compose commands must run from the repository root.
-- If Ollama runs on Windows, verify that the backend container can reach it through the configured `OLLAMA_HOST`.
 - The Dockerfile's Playwright version must remain compatible with the Playwright base image.
 - Keep `DATABASE_URL`, `JWT_SECRET_KEY` and other secrets private.
