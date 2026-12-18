@@ -17,7 +17,7 @@ import WaitingBanner from './components/WaitingBanner'
 type Tab = 'run' | 'data' | 'history'
 
 export default function App() {
-  const { user, isGuest, isInitializing, logout, backToLogin } = useAuth()
+  const { user, isInitializing, logout } = useAuth()
   const [tab, setTab] = useState<Tab>('run')
 
   const {
@@ -30,15 +30,18 @@ export default function App() {
     setRunId,
   } = useRun()
 
-  // NEW — LOCAL AI IN THIS BROWSER. The header chip probes the user's
-  // own Ollama DIRECTLY (the backend cannot see the model on this
-  // machine when it runs in the cloud), and while a run is active the
-  // bridge relays the backend's parked AI prompts to that same local
-  // model and posts the answers back — see hooks/useAIBridge.ts.
+  // LOCAL AI IN THIS BROWSER. The header chip probes the user's own
+  // Ollama DIRECTLY (the backend cannot see the model on this machine
+  // when it runs in the cloud), and while a run is active the bridge
+  // relays the backend's parked AI prompts to that same local model and
+  // posts the answers back — see hooks/useAIBridge.ts. The bridge is
+  // also stopped on logout: polling /ai/next without a token would only
+  // spin 401s until the user dismisses the run.
   const localAI = useLocalAIStatus()
-  useAIBridge(run?.id ?? null, !!run && !isTerminal(run.status))
-
-  const showTabs = user !== null
+  useAIBridge(
+    run?.id ?? null,
+    !!user && !!run && !isTerminal(run.status),
+  )
 
   // The run whose live browser stays pinned to the right side. Kept
   // mounted across tab switches so the VNC stream survives them; a
@@ -47,11 +50,16 @@ export default function App() {
 
   // FOCUS MODE — hides the left controls entirely so the live browser
   // takes the WHOLE page width (maximum possible area). Resets itself
-  // when the run ends.
+  // when the run ends (state adjusted during render — the React-approved
+  // pattern for "derive/reset state when a prop changes"; a setState
+  // inside an effect here trips cascading-render lint and renders).
   const [focusLive, setFocusLive] = useState(false)
-  useEffect(() => {
-    if (liveRun === null) setFocusLive(false)
-  }, [liveRun])
+  const [prevLiveRunId, setPrevLiveRunId] = useState<string | null>(null)
+  const liveRunId = liveRun?.id ?? null
+  if (liveRunId !== prevLiveRunId) {
+    setPrevLiveRunId(liveRunId)
+    if (liveRunId === null && focusLive) setFocusLive(false)
+  }
 
   // QUEUE — the session ids of the batch currently in flight. Owned
   // here (StartForm only displays it) so the app can auto-advance:
@@ -62,6 +70,12 @@ export default function App() {
   const advanceHandledRef = useRef<string | null>(null)
   const activeRunId = run?.id ?? null
   const activeRunStatus = run?.status ?? null
+  // The timer below must not clobber a run the user opened themselves
+  // while it was pending — read the latest id through a ref.
+  const activeRunIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    activeRunIdRef.current = activeRunId
+  }, [activeRunId])
   useEffect(() => {
     if (queueIds.length === 0 || activeRunId === null) return
     if (activeRunStatus === null || !isTerminal(activeRunStatus)) return
@@ -73,6 +87,7 @@ export default function App() {
     // the view switches (or the UI resets).
     const timer = window.setTimeout(() => {
       ;(async () => {
+        if (activeRunIdRef.current !== activeRunId) return
         try {
           const list = await api.listSessions()
           const next = queueIds
@@ -96,11 +111,10 @@ export default function App() {
       })()
     }, 2000)
     return () => window.clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRunId, activeRunStatus, queueIds, dismiss, setRunId])
 
   // Still validating the stored token at startup — avoid flashing the login.
-  if (isInitializing && !user && !isGuest) {
+  if (isInitializing && !user) {
     return (
       <div className="app">
         <div className="card placeholder-card">
@@ -110,8 +124,8 @@ export default function App() {
     )
   }
 
-  // Not signed in and not in guest mode → the auth screen.
-  if (!user && !isGuest) {
+  // Not signed in → the auth screen.
+  if (!user) {
     return (
       <div className="app">
         <header className="app-header">
@@ -192,45 +206,36 @@ export default function App() {
                 Log out
               </button>
             </>
-          ) : (
-            <>
-              <span className="chip chip-user">guest</span>
-              <button className="btn btn-ghost btn-small" onClick={backToLogin}>
-                Log in
-              </button>
-            </>
-          )}
+          ) : null}
         </div>
       </header>
 
-      {showTabs && (
-        <nav className="tabs" role="tablist" aria-label="Sections">
-          <button
-            role="tab"
-            aria-selected={tab === 'run'}
-            className={`tab ${tab === 'run' ? 'tab-active' : ''}`}
-            onClick={() => setTab('run')}
-          >
-            Run
-          </button>
-          <button
-            role="tab"
-            aria-selected={tab === 'data'}
-            className={`tab ${tab === 'data' ? 'tab-active' : ''}`}
-            onClick={() => setTab('data')}
-          >
-            My data
-          </button>
-          <button
-            role="tab"
-            aria-selected={tab === 'history'}
-            className={`tab ${tab === 'history' ? 'tab-active' : ''}`}
-            onClick={() => setTab('history')}
-          >
-            History
-          </button>
-        </nav>
-      )}
+      <nav className="tabs" role="tablist" aria-label="Sections">
+        <button
+          role="tab"
+          aria-selected={tab === 'run'}
+          className={`tab ${tab === 'run' ? 'tab-active' : ''}`}
+          onClick={() => setTab('run')}
+        >
+          Run
+        </button>
+        <button
+          role="tab"
+          aria-selected={tab === 'data'}
+          className={`tab ${tab === 'data' ? 'tab-active' : ''}`}
+          onClick={() => setTab('data')}
+        >
+          My data
+        </button>
+        <button
+          role="tab"
+          aria-selected={tab === 'history'}
+          className={`tab ${tab === 'history' ? 'tab-active' : ''}`}
+          onClick={() => setTab('history')}
+        >
+          History
+        </button>
+      </nav>
 
       {/* NEW LAYOUT — the live browser view is pinned to the RIGHT side
           (full height, sticky) and everything else (queue, status, logs,
@@ -263,13 +268,19 @@ export default function App() {
             </div>
           )}
 
-          {(!showTabs || tab === 'run') && (
+          {tab === 'run' && (
             <>
               <StartForm
                 onOpenRun={(sessionId) => setRunId(sessionId)}
                 queueIds={queueIds}
-                onQueueStart={(ids) => setQueueIds(ids)}
-                requiresLogin={!user}
+                onQueueStart={(ids) => {
+                  setQueueIds(ids)
+                  // Open the FIRST queued session right away — without
+                  // this the auto-advance effect never fired for the
+                  // initial run (activeRunId stayed null) and the user
+                  // had to click a queue item by hand.
+                  if (ids.length > 0) setRunId(ids[0])
+                }}
               />
 
               {pollError && (
@@ -321,9 +332,9 @@ export default function App() {
             </>
           )}
 
-          {showTabs && tab === 'data' && <MyDataPanel />}
+          {tab === 'data' && <MyDataPanel />}
 
-          {showTabs && tab === 'history' && (
+          {tab === 'history' && (
             <HistoryPanel
               onOpenRun={(sessionId) => {
                 // Reattach the live view to a stored session (works while the
