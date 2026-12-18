@@ -566,7 +566,7 @@ def fill(page, mapped_output, resume_path=None, config=None):
     # ==========================================
 
     if not isinstance(mapped_output, dict):
-        raise TypeError("rule_output must be a dictionary")
+        raise TypeError("mapped_output must be a dictionary")
 
     fields = mapped_output.get("fields", [])
 
@@ -731,8 +731,11 @@ def fill(page, mapped_output, resume_path=None, config=None):
 
             continue
 
-        if value is None and "country code" in label_n and country_code:
-
+        if value is None and country_code and app_ut.is_country_code_label(
+                label):
+            # Same guarded detection as above — a plain phone field
+            # whose label merely mentions "(include country code)"
+            # must NOT get the bare +NN prefix typed into it.
             value = country_code
 
         if value is None or (
@@ -845,16 +848,27 @@ def fill(page, mapped_output, resume_path=None, config=None):
 
                     for option in options:
 
-                        opt_selector = option.get("selector")
-
-                        if not opt_selector:
-                            continue
-
                         should_check = any(
                             app_ut._norm(option.get(k)) in selected_n
                             for k in ("value", "label", "text")
                             if option.get(k) is not None
                         )
+
+                        opt_selector = option.get("selector")
+
+                        if not opt_selector:
+                            if should_check:
+                                # An option the candidate DID select but
+                                # that has no scraped selector would be
+                                # silently skipped and the field still
+                                # reported as "Filled and verified" —
+                                # the same situation the radio branch
+                                # reports as an error. Do the same here.
+                                raise RuntimeError(
+                                    "Matching checkbox option not found: "
+                                    f"{option.get('label')}"
+                                )
+                            continue
 
                         checkbox = page.locator(opt_selector)
 
