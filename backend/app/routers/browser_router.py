@@ -1,6 +1,6 @@
 """Remote Browser Control — API surface.
 
-NEW endpoints (mounted in app/main.py, all under ``/applications/{id}``):
+Endpoints (mounted in app/main.py, all under ``/applications/{id}``):
 
     GET  /applications/{id}/browser     VNC availability for the run
                                         (active | fallback + why)
@@ -59,8 +59,9 @@ def _require_live_session(session_id: str, user: User) -> dict:
     session = _live_session(session_id)
     if session is None:
         raise HTTPException(404, f"Unknown session: {session_id}")
-    if not (session.get("user_id") is None or
-            str(session.get("user_id")) == str(user.id)):
+    # Every run belongs to its owner (the API and the runner both
+    # require a user_id) — no anonymous branch any more.
+    if str(session.get("user_id")) != str(user.id):
         raise HTTPException(403, "This run belongs to a different user.")
     return session
 
@@ -217,8 +218,7 @@ async def browser_stream(websocket: WebSocket, session_id: str):
     if session is None:
         await websocket.close(code=4404, reason="Unknown session.")
         return
-    if not (session.get("user_id") is None or
-            str(session.get("user_id")) == str(user.id)):
+    if str(session.get("user_id")) != str(user.id):
         await websocket.close(
             code=4403, reason="This run belongs to a different user.")
         return
@@ -273,7 +273,7 @@ async def browser_stream(websocket: WebSocket, session_id: str):
         await websocket.close(code=1011, reason=f"VNC server unreachable: {exc}")
         return
 
-    # NEW — tell the manager a viewer is actively pumping bytes for this
+    # Tell the manager a viewer is actively pumping bytes for this
     # session. While at least one viewer is registered, the status-poll
     # self-heal trusts the live process state instead of probing the port,
     # so a transient banner-probe failure can no longer trigger an x11vnc
@@ -328,7 +328,7 @@ async def browser_stream(websocket: WebSocket, session_id: str):
 # frontend needs nothing else. Optional: when the folder is absent the
 # frontend shows the "not installed" hint instead.
 #
-# NEW — /novnc/bridge.html: our own resilient viewer page (served from
+# /novnc/bridge.html: our own resilient viewer page (served from
 # app/static/, NOT the distro's noVNC folder). noVNC 1.2's stock ui.js
 # gives up FOREVER after one unclean disconnect (its reconnect setting
 # only retries CLEAN disconnects), which is exactly the stuck "Failed
