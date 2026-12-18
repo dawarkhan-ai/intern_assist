@@ -85,6 +85,14 @@ class ExtractedResumeIn(BaseModel):
     resume: dict
 
 
+class ParsedResumeIn(BaseModel):
+    """POST /me/resume/parse — the structured resume the user's BROWSER
+    parsed with their own local Ollama (the local AI no longer runs on
+    the backend). Optional on the endpoint: without a body the backend
+    falls back to its own server-side parse (native deployments)."""
+    resume: dict
+
+
 # ---------------------------------------------------------------
 # AI evaluations & application history
 # ---------------------------------------------------------------

@@ -10,7 +10,8 @@ comes from the token, never from the client).
     DELETE /me/resume/current       delete the current PDF version
     GET  /me/resume/extracted       structured resume (assembled dict)
     PUT  /me/resume/extracted       store/replace it (stored structured)
-    POST /me/resume/parse           re-run the automatic parse
+    POST /me/resume/parse           store the browser-parsed resume
+                                    (no body = legacy backend parse)
     GET  /me/evaluations            AI eligibility evaluations (own only)
     GET  /me/applications           application history (own only)
     GET  /me/applications/{sid}     one history entry (own only)
@@ -39,6 +40,7 @@ from app.schemas import (
     CandidateProfileOut,
     ExtractedResumeIn,
     ExtractedResumeOut,
+    ParsedResumeIn,
     ResumeFileOut,
 )
 from app.services import resume_parser
@@ -91,11 +93,16 @@ async def upload_my_resume(
     """Upload the original resume PDF.
 
     Stored as BYTEA in the database and marked as the user's current
-    version. Right after saving, the PDF is parsed automatically —
-    raw text is extracted (PyMuPDF) and the local Ollama model turns it
-    into the structured resume, stored row-by-row in the resume_*
-    tables. The parse outcome is readable via GET /me/resume/extracted
-    (and can be retried via POST /me/resume/parse)."""
+    version.
+
+    CHANGED (local AI placement): the Ollama model runs on the USER'S
+    machine, so the backend no longer calls it. Here the backend only
+    extracts the raw PDF text (PyMuPDF — plain text extraction, not
+    AI) and stores it with ``parse_status="pending"``. The FRONTEND
+    then parses that text with the user's own Ollama
+    (frontend/src/lib/localAI.ts) and stores the structured result via
+    POST /me/resume/parse {"resume": …}. The outcome is readable via
+    GET /me/resume/extracted."""
     data = await file.read()
     if not data:
         raise HTTPException(422, "Empty file.")
@@ -116,26 +123,70 @@ async def upload_my_resume(
     if row is None:  # defensive — save just returned an id
         raise HTTPException(503, "Resume write did not persist — try again.")
 
-    # Automatic parse: original bytes → raw text → structured rows
-    parsed = resume_parser.parse_resume(data)
+    # CHANGED — text extraction only (NOT AI): the browser does the
+    # structured parsing on the user's own local model afterwards.
+    raw_text = ""
+    parse_status = "pending"
+    parse_error = None
+    try:
+        raw_text = resume_parser.extract_pdf_text(data)
+    except ValueError as exc:
+        # Scanned/image PDF (no text layer) — there is nothing for the
+        # browser to parse either, so mark it failed right away.
+        parse_status = "failed"
+        parse_error = str(exc)
     db_service.store_resume(
         user.id,
-        parsed["resume"],
+        {},
         resume_file_id=row.id,
-        raw_text=parsed["raw_text"],
-        parse_status=parsed["parse_status"],
-        parse_error=parsed["parse_error"],
+        raw_text=raw_text,
+        parse_status=parse_status,
+        parse_error=parse_error,
     )
     return row
 
 
 @router.post("/resume/parse", response_model=ExtractedResumeOut)
-def reparse_my_resume(user: User = Depends(get_current_user)):
-    """Re-run the automatic parse on the current resume PDF (e.g. after
-    the local model was unavailable, or the parsing was improved)."""
+def parse_my_resume(
+    payload: ParsedResumeIn | None = None,
+    user: User = Depends(get_current_user),
+):
+    """Store the browser-parsed structured resume (primary path), or
+    re-run the legacy backend-side parse (fallback).
+
+    CHANGED (local AI placement):
+
+    * WITH a body (``{"resume": …}``): the user's browser already ran
+      the raw resume text through THEIR OWN Ollama
+      (frontend/src/lib/localAI.ts). The backend validates + normalises
+      the payload and stores it row-by-row with
+      ``parse_status="parsed"`` (or "failed" when unusable).
+    * WITHOUT a body: the legacy behaviour — the backend extracts the
+      PDF text and calls its own Ollama client. Only useful when the
+      backend runs on the same machine as the model (native setup)."""
     row = db_service.get_current_resume_file(user.id)
     if row is None:
         raise HTTPException(404, "No resume uploaded yet — POST /me/resume.")
+
+    if payload is not None:
+        # PRIMARY — browser-parsed result. Validate + normalise, then
+        # store. An unusable payload is recorded as parse_status=
+        # "failed" (NOT a 400) so the raw text survives for a retry.
+        try:
+            shaped = resume_parser.shape_parsed_resume(payload.resume)
+        except ValueError as exc:
+            db_service.store_resume(
+                user.id, {}, resume_file_id=row.id,
+                parse_status="failed", parse_error=str(exc),
+            )
+            return _extracted_resume_response(user.id)
+        db_service.store_resume(
+            user.id, shaped, resume_file_id=row.id,
+            parse_status="parsed", parse_error=None,
+        )
+        return _extracted_resume_response(user.id)
+
+    # FALLBACK — the legacy backend-side parse (own Ollama client).
     parsed = resume_parser.parse_resume(bytes(row.content))
     db_service.store_resume(
         user.id,
