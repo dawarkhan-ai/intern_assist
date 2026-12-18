@@ -21,7 +21,8 @@ API:
     DELETE /me/resume/current           delete the current resume PDF
     GET  /me/resume/extracted           structured resume data
     PUT  /me/resume/extracted           store/replace extracted resume
-    POST /me/resume/parse               re-run the automatic resume parse
+    POST /me/resume/parse               store the browser-parsed resume
+                                        (no body = legacy backend parse)
     GET  /me/evaluations                AI eligibility evaluations (own)
     GET  /me/applications               application history (own)
     GET  /me/applications/{sid}         one history entry (own)
@@ -31,6 +32,9 @@ API:
     GET  /applications/{id}             session detail incl. event log
     POST /applications/{id}/resume      continue after a manual pause
     POST /applications/{id}/cancel      cancel a run
+    GET  /applications/{id}/ai/next     NEW — AI bridge: next pending
+                                        inference task for the browser
+    POST /applications/{id}/ai/answer   NEW — AI bridge: browser's answer
 
 CHANGED — no legacy mode: the database is REQUIRED (startup fails with
 a clear error when DATABASE_URL is missing or unreachable) and every
@@ -72,6 +76,7 @@ from app.db.models import User
 from app.routers import auth as auth_router
 from app.routers import user_data
 from app.routers import browser_router  # NEW — remote browser control (VNC/noVNC)
+from app.services import ai_broker  # NEW — AI bridge (browser inference)
 from app.services.runner import run_job_application
 from app.automation.application.exceptions import ApplicationCancelled
 from app.services.session_store import (
@@ -188,6 +193,14 @@ class ApplicationBatchCreate(BaseModel):
         if not cleaned:
             raise ValueError("Provide at least one job URL.")
         return cleaned
+
+
+class AIBridgeAnswer(BaseModel):
+    """POST /applications/{id}/ai/answer — the browser's raw Ollama
+    reply for one bridge task (the backend parses it exactly like a
+    direct Ollama response)."""
+    task_id: str
+    answer: str
 
 
 # ---------------------------------------------------------------
@@ -309,11 +322,11 @@ def _ensure_queue_worker() -> None:
 # ---------------------------------------------------------------
 @app.get("/health")
 def health():
-    # NEW — real local-AI status: the cached probe (at most one real
-    # network check per minute) says whether Ollama is actually
-    # reachable and the model pulled, and WHY not when it is not. The
-    # frontend header chip shows this so "local AI unavailable" is
-    # immediately diagnosable instead of a mystery.
+    # NOTE (local AI placement): the model now runs on the USER'S
+    # machine and the BROWSER does the inference (frontend/
+    # src/lib/localAI.ts probes Ollama DIRECTLY for the header chip).
+    # The ollama fields below describe the BACKEND-SIDE fallback
+    # client only (native same-machine deployments).
     ollama_ok = ollama_status.is_available()
     ollama_status_value = (
         "reachable" if ollama_ok
@@ -322,6 +335,7 @@ def health():
     return {
         "status": "ok",
         "app": APP_NAME,
+        "ai_inference": "browser (user's local Ollama via the AI bridge)",
         "ollama_model": OLLAMA_MODEL,
         "ollama": ollama_status_value,
         # NEW — which host the auto-detect actually picked (blank
@@ -438,6 +452,45 @@ def cancel_application(session_id: str,
         raise HTTPException(
             404, f"Unknown session: {session_id} (it is not live any more — "
                  "archived runs cannot be cancelled).")
+
+
+# ---------------------------------------------------------------
+# NEW — AI bridge (local AI inference in the user's BROWSER)
+#
+# The backend KNOWS when it needs the model (eligibility prompt,
+# per-field form-matching prompt — it builds them as before) but the
+# model itself runs on the USER'S machine, reachable only from their
+# browser. So the run thread parks the prompt in the broker
+# (app/services/ai_broker.py) and the open frontend tab:
+#
+#     1. polls  GET  /applications/{id}/ai/next    → gets the task
+#     2. runs the prompt on the user's local Ollama
+#     3. posts  POST /applications/{id}/ai/answer  → answer back
+#
+# and the run thread resumes with the answer. On timeout the run
+# falls back to the backend-side Ollama client (native setups) or
+# skips the AI step — exactly the old "model unavailable" behaviour.
+# ---------------------------------------------------------------
+@app.get("/applications/{session_id}/ai/next")
+def next_ai_task(session_id: str,
+                 user: User = Depends(get_current_user)):
+    """The next pending AI inference task for this run (or null).
+    Polled by the frontend tab while the run is active."""
+    _require_access(session_id, user)
+    return {"task": ai_broker.next_task(session_id)}
+
+
+@app.post("/applications/{session_id}/ai/answer")
+def answer_ai_task(session_id: str, payload: AIBridgeAnswer,
+                   user: User = Depends(get_current_user)):
+    """Deliver the browser's Ollama answer for one bridge task."""
+    _require_access(session_id, user)
+    if not ai_broker.submit_answer(session_id, payload.task_id,
+                                   payload.answer):
+        raise HTTPException(
+            404, "Unknown or expired AI task — the run may have already "
+                 "timed out or moved on. Nothing to retry.")
+    return {"ok": True}
 
 
 if __name__ == "__main__":
