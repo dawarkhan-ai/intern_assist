@@ -2,10 +2,9 @@
  * All backend calls live here. The base URL comes from .env:
  *   VITE_API_URL=http://localhost:8000
  *
- * NEW (Neon/JWT integration): a bearer token can be registered via
- * setAuthToken() — the auth context does this at startup — and is sent
- * as `Authorization: Bearer …` on every request. Without a token the
- * legacy anonymous behaviour is kept (runs are shared, not persisted).
+ * The bearer token (mirrored to localStorage by the auth context) is
+ * sent as `Authorization: Bearer …` on every request — every endpoint
+ * is scoped to the logged-in user.
  */
 
 import type {
@@ -21,7 +20,6 @@ import type {
   ResumeFileMeta,
   RunResponse,
   SessionListResponse,
-  StartRunInput,
   TokenResponse,
   User,
 } from './types'
@@ -121,25 +119,28 @@ function loginForm(email: string, password: string): URLSearchParams {
   return form
 }
 
+/** Transient (backend restarting / network blip: no answer, or a 5xx)
+ *  vs permanent (4xx) request failure — one shared policy for every
+ *  polling hook. A single transient error used to stop polling FOREVER
+ *  in useRun/BrowserView (retry: false + refetchInterval → false): one
+ *  blip mid-run and the live view froze / the run looked gone until a
+ *  backend rebuild. Transient errors keep polling; only a real 4xx
+ *  gives up. */
+export function isTransientError(error: unknown): boolean {
+  const status = error instanceof ApiError ? error.status : 0
+  return status === 0 || status >= 500
+}
+
 export const api = {
   /** Service up + active backend config (used for the header chip). */
   getHealth: () => request<HealthResponse>('/health'),
 
-  /** POST /applications — start filling the form for a job URL.
-   *  With a token the run (and its data) belongs to the logged-in user. */
-  startRun: (input: StartRunInput) =>
-    request<RunResponse>('/applications', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    }),
-
   /** GET /applications/{id} — one run with its full progress log. */
   getRun: (id: string) => request<RunResponse>(`/applications/${id}`),
 
-  // CHANGED — `resumeRun` (POST /applications/{id}/resume) was removed
-  // with the manual Resume button: the backend's auto-continue watcher
-  // (interaction_watch.py) resumes the run by itself when the user
-  // clicks Next/Submit in the shared browser.
+  // The backend's auto-continue watcher (interaction_watch.py) resumes
+  // a paused run by itself when the user acts in the shared browser, so
+  // there is no resume endpoint call from the UI.
 
   /** POST /applications/{id}/cancel — abort a run. */
   cancelRun: (id: string) =>
@@ -200,7 +201,10 @@ export const api = {
   /** Fetch the current resume PDF as a Blob (for download / preview). */
   downloadResumePdf: async (): Promise<Blob> => {
     const headers = new Headers()
-    if (authToken) headers.set('Authorization', `Bearer ${authToken}`)
+    // getAuthToken() (not the bare module var): the localStorage fallback
+    // covers the first request after a reload racing the auth bootstrap.
+    const token = getAuthToken()
+    if (token) headers.set('Authorization', `Bearer ${token}`)
     let response: Response
     try {
       response = await fetch(`${API_URL}/me/resume/pdf`, { headers })
@@ -216,27 +220,15 @@ export const api = {
 
   getExtractedResume: () => request<ExtractedResumeResponse>('/me/resume/extracted'),
 
-  putExtractedResume: (resume: Record<string, unknown>) =>
-    request<ExtractedResumeResponse>('/me/resume/extracted', {
-      method: 'PUT',
-      body: JSON.stringify({ resume }),
-    }),
-
-  /** NEW — POST /me/resume/parse — CHANGED: with a body it stores the
-   *  resume the BROWSER parsed with the user's own local Ollama
-   *  (primary path). Without a body the backend falls back to its own
-   *  server-side parse (native same-machine setups only). */
+  /** POST /me/resume/parse — stores the resume the BROWSER parsed with
+   *  the user's own local Ollama (primary path). The backend's
+   *  server-side parse fallback is reachable via POST /me/resume/parse
+   *  with no body (native same-machine setups only; not used here). */
   storeParsedResume: (resume: Record<string, unknown>) =>
     request<ExtractedResumeResponse>('/me/resume/parse', {
       method: 'POST',
       body: JSON.stringify({ resume }),
     }),
-
-  /** LEGACY fallback — POST /me/resume/parse without a body: the
-   *  backend runs its own server-side parse (only useful when the
-   *  backend can reach the model itself). */
-  reparseResume: () =>
-    request<ExtractedResumeResponse>('/me/resume/parse', { method: 'POST' }),
 
   getEvaluations: () => request<AIEvaluation[]>('/me/evaluations'),
 
@@ -249,14 +241,8 @@ export const api = {
   getBrowserStatus: (id: string) =>
     request<BrowserStatusResponse>(`/applications/${id}/browser`),
 
-  /** POST /applications/{id}/browser/attach — (re)attach a stream. */
-  attachBrowser: (id: string) =>
-    request<BrowserStatusResponse>(`/applications/${id}/browser/attach`, {
-      method: 'POST',
-    }),
-
   // ---------------------------------------------------------------
-  // NEW — AI bridge (local AI inference in THIS browser)
+  // AI bridge (local AI inference in THIS browser)
   // ---------------------------------------------------------------
   /** GET /applications/{id}/ai/next — the next inference task the
    *  backend parked for the user's browser (null when none). */
@@ -283,12 +269,6 @@ export function browserStreamUrl(id: string): string {
   const qs = token ? `?token=${encodeURIComponent(token)}` : ''
   const base = API_URL.replace(/^http/i, 'ws')
   return `${base}/applications/${id}/browser/ws${qs}`
-}
-
-/** NEW — absolute URL of the backend's noVNC viewer (served by the
- *  backend itself at /novnc/). Kept raw (no auth needed — static files). */
-export function novncViewerUrl(): string {
-  return `${API_URL}/novnc/vnc.html`
 }
 
 export { API_URL }
