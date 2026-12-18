@@ -3,10 +3,12 @@
  * in Neon PostgreSQL:
  *   - candidate profile via a friendly FORM (ProfileForm) — no JSON
  *     typing; CHANGED: can be auto-filled from the parsed resume
- *   - original resume PDF upload — CHANGED: the backend now parses it
- *     automatically (raw text + local-AI structured JSON); the parse
- *     status is shown here with a retry button
- *   - the parsed resume (view) produced by the automatic parse
+ *   - original resume PDF upload — CHANGED: the backend stores the
+ *     file + extracts the raw text only; the STRUCTURED parsing now
+ *     happens HERE in the browser with the user's OWN local Ollama
+ *     (frontend/src/lib/localAI.ts), and the result is posted back to
+ *     the backend; the parse status is shown here with a retry button
+ *   - the parsed resume (view) produced by the local-AI parse
  *   - AI eligibility evaluations recorded during your runs
  */
 
@@ -14,6 +16,7 @@ import { useRef, useState, type ChangeEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api'
 import { isAuthError, useAuth } from '../useAuth'
+import { parseResumeText } from '../lib/localAI'
 import ProfileForm from './ProfileForm'
 import {
   emptyProfile,
@@ -36,7 +39,8 @@ function formatDate(iso: string | null): string {
 
 const PARSE_LABELS: Record<string, { text: string; className: string }> = {
   parsed: { text: 'Parsed ✓ — structured resume ready', className: 'parse-ok' },
-  failed: { text: 'Automatic parse failed', className: 'parse-failed' },
+  failed: { text: 'Local AI parse failed', className: 'parse-failed' },
+  pending: { text: 'Raw text stored — press “Parse with local AI”', className: 'parse-manual' },
   manual: { text: 'Not parsed yet (stored manually)', className: 'parse-manual' },
 }
 
@@ -101,18 +105,47 @@ export default function MyDataPanel() {
     onError: (error: Error) => setProfileMsg(guardError(error)),
   })
 
+  // CHANGED (local AI placement): the upload stores the PDF + raw
+  // text server-side, then THIS browser parses the text with the
+  // user's own Ollama and hands the structured result to the backend.
+  // A parse failure does NOT undo the upload — the banner below shows
+  // the reason and “Parse with local AI” retries.
   const upload = useMutation({
-    mutationFn: (file: File) => api.uploadResume(file),
-    onSuccess: () => {
-      setUploadError(null)
+    mutationFn: async (file: File) => {
+      const meta = await api.uploadResume(file)
+      const extracted = await api.getExtractedResume()
+      if (extracted.parse_status === 'pending' && extracted.raw_text) {
+        const { resume, error } = await parseResumeText(extracted.raw_text)
+        if (error) throw new Error(error)
+        await api.storeParsedResume(resume)
+      }
+      return meta
+    },
+    onSuccess: () => setUploadError(null),
+    onError: (error: Error) => setUploadError(guardError(error)),
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: ['resumes'] })
       void queryClient.invalidateQueries({ queryKey: ['extracted'] })
     },
-    onError: (error: Error) => setUploadError(guardError(error)),
   })
 
+  // CHANGED — “Re-parse” now parses HERE with the user's local Ollama
+  // (the stored raw text → structured resume → POST /me/resume/parse).
+  // The legacy backend-side fallback lives in api.reparseResume but is
+  // not wired to the UI anymore.
   const reparse = useMutation({
-    mutationFn: api.reparseResume,
+    mutationFn: async () => {
+      const extracted = parsed ?? (await api.getExtractedResume())
+      const rawText = (extracted.raw_text ?? '').trim()
+      if (!rawText) {
+        throw new Error(
+          'No stored resume text to parse — upload the PDF first.',
+        )
+      }
+      const { resume, error } = await parseResumeText(rawText)
+      if (error) throw new Error(error)
+      return api.storeParsedResume(resume)
+    },
     onSuccess: () => {
       setUploadError(null)
       void queryClient.invalidateQueries({ queryKey: ['extracted'] })
@@ -174,10 +207,10 @@ export default function MyDataPanel() {
       <section className="card">
         <h3 className="card-title">Resume</h3>
         <p className="card-sub">
-          Upload your PDF once — the backend stores the original file, extracts
-          its text, and the local AI turns it into a structured resume
-          automatically. Runs started while you are logged in use{' '}
-          <em>your</em> stored PDF.
+          Upload your PDF once — the backend stores the original file and
+          its text, and the local AI running <strong>on this computer</strong>{' '}
+          (your own Ollama) turns the text into a structured resume. Runs
+          started while you are logged in use <em>your</em> stored PDF.
         </p>
         {resumesQuery.isLoading ? (
           <p className="dim">Loading…</p>
@@ -215,10 +248,10 @@ export default function MyDataPanel() {
           <button
             className="btn btn-primary"
             onClick={() => fileInput.current?.click()}
-            disabled={upload.isPending}
+            disabled={upload.isPending || reparse.isPending}
           >
             {upload.isPending
-              ? 'Uploading & parsing…'
+              ? 'Uploading & parsing (your local AI)…'
               : currentResume
                 ? 'Replace PDF…'
                 : 'Upload PDF…'}
@@ -226,16 +259,18 @@ export default function MyDataPanel() {
           <button
             className="btn btn-ghost"
             onClick={() => reparse.mutate()}
-            disabled={!currentResume || reparse.isPending}
-            title="Re-run the automatic parse of the stored PDF"
+            disabled={!currentResume || reparse.isPending || upload.isPending}
+            title="Parse the stored resume text with YOUR local Ollama"
           >
-            {reparse.isPending ? 'Re-parsing…' : 'Re-parse'}
+            {reparse.isPending ? 'Parsing with your local AI…' : 'Parse with local AI'}
           </button>
         </div>
 
         {/* parse status */}
         {parsed &&
-          (parsed.parse_status === 'parsed' || parsed.parse_status === 'failed') && (
+          ['parsed', 'failed', 'pending'].includes(
+            parsed.parse_status ?? '',
+          ) && (
             <div className={`parse-banner ${parseInfo.className}`}>
               <span>{parseInfo.text}</span>
               {parsed.parse_status === 'failed' && parsed.parse_error && (
@@ -318,8 +353,8 @@ export default function MyDataPanel() {
       <section className="card">
         <h3 className="card-title">AI eligibility evaluations</h3>
         <p className="card-sub">
-          Every verdict the local model made for your runs (score, reason, raw
-          response).
+          Every verdict your local model made for your runs (score, reason,
+          raw response).
         </p>
         {evaluationsQuery.isLoading ? (
           <p className="dim">Loading…</p>
