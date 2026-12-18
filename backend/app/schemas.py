@@ -33,11 +33,6 @@ class Token(BaseModel):
     token_type: str = "bearer"
 
 
-class TokenData(BaseModel):
-    """What is stored inside the JWT."""
-    user_id: str | None = None
-
-
 # ---------------------------------------------------------------
 # Candidate profile
 # ---------------------------------------------------------------

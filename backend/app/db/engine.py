@@ -156,24 +156,6 @@ def session_factory():
     return _session_factory
 
 
-def get_session():
-    """Yield a SQLAlchemy session; commit on success, rollback on error.
-
-    Intended for FastAPI ``Depends(...)``.
-    For plain functions use ``session_scope()`` instead.
-    """
-    factory = session_factory()
-    session = factory()
-    try:
-        yield session
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise
-    finally:
-        session.close()
-
-
 @contextmanager
 def session_scope():
     """``with session_scope() as db:`` — commit on success, rollback on
