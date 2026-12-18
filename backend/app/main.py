@@ -32,9 +32,9 @@ API:
     GET  /applications/{id}             session detail incl. event log
     POST /applications/{id}/resume      continue after a manual pause
     POST /applications/{id}/cancel      cancel a run
-    GET  /applications/{id}/ai/next     NEW — AI bridge: next pending
+    GET  /applications/{id}/ai/next     AI bridge: next pending
                                         inference task for the browser
-    POST /applications/{id}/ai/answer   NEW — AI bridge: browser's answer
+    POST /applications/{id}/ai/answer   AI bridge: browser's answer
 
 CHANGED — no legacy mode: the database is REQUIRED (startup fails with
 a clear error when DATABASE_URL is missing or unreachable) and every
@@ -66,7 +66,7 @@ from app.core.config import (
     PORT,
 )
 from app.core.logging_utils import get_logger, setup_logging
-# NEW — shared Ollama status (cached probe) for the health endpoint.
+# Shared Ollama status (cached probe) for the health endpoint.
 from app.core import ollama_status
 from app.core.security import get_current_user
 from app.db import engine as database
@@ -75,14 +75,13 @@ from app.db.engine import init_db
 from app.db.models import User
 from app.routers import auth as auth_router
 from app.routers import user_data
-from app.routers import browser_router  # NEW — remote browser control (VNC/noVNC)
-from app.services import ai_broker  # NEW — AI bridge (browser inference)
+from app.routers import browser_router  # remote browser control (VNC/noVNC)
+from app.services import ai_broker  # AI bridge (browser inference)
 from app.services.runner import run_job_application
 from app.automation.application.exceptions import ApplicationCancelled
 from app.services.session_store import (
     AWAITING_MANUAL_ACTION,
     CANCELLED,
-    COMPLETED,
     QUEUED,
     RUNNING,
     TERMINAL_STATUSES,
@@ -153,7 +152,7 @@ app.add_middleware(
 
 app.include_router(auth_router.router)
 app.include_router(user_data.router)
-# NEW — Remote Browser Control: live VNC view + WebSocket bridge +
+# Remote Browser Control: live VNC view + WebSocket bridge +
 # noVNC static hosting (see app/routers/browser_router.py).
 app.include_router(browser_router.router)
 
@@ -216,18 +215,6 @@ def _run_in_background(url: str, session_id: str,
         logger.info("Session %s stopped: %s", session_id, exc)
     except Exception as exc:  # noqa: BLE001 — the session already recorded it
         logger.exception("Session %s failed: %s", session_id, exc)
-    else:
-        # run_job_application leaves the success message on the session;
-        # mark it completed here so the store has one canonical state.
-        try:
-            if store.get_session(session_id)["status"] != COMPLETED:
-                store.update_session(
-                    session_id,
-                    status=COMPLETED,
-                    message="Run finished — form ready for your final review.",
-                )
-        except UnknownSessionError:
-            pass
 
 
 # ---------------------------------------------------------------
@@ -238,14 +225,11 @@ def _run_in_background(url: str, session_id: str,
 # starts the next one. A queued run can be cancelled like any other —
 # the worker skips CANCELLED sessions when it reaches them.
 #
-# THE FIX (queue stuck on "waiting"): the worker used to run
-# _run_in_background SYNCHRONOUSLY, so a run paused in
-# ``awaiting_manual_action`` blocked the single worker thread for up to
-# MANUAL_PAUSE_TIMEOUT_SECONDS (900s by default!). Every run queued after
-# it stayed "Queued — waiting for earlier runs to finish" forever — new
-# runs only ever started again after a backend restart. A paused run
-# waits for the HUMAN, not the machine, so the queue now moves on as
-# soon as the current run is paused for manual action (or terminal).
+# A run paused in ``awaiting_manual_action`` does NOT block the queue:
+# it waits for the HUMAN, not the machine, so the queue moves on as soon
+# as the current run is paused for manual action (or terminal). Resuming
+# the paused run later simply means two runs can be alive at once; their
+# browsers, displays and data are fully independent.
 # ---------------------------------------------------------------
 
 _run_queue: "queue.Queue[tuple[str, str, str]]" = queue.Queue()
@@ -262,9 +246,7 @@ def _wait_until_run_idle(session_id: str) -> None:
     ``awaiting_manual_action`` — at that point it needs the user's hands
     (manual answers / final review), and holding back every other queued
     run for the whole manual timeout was the "new run never starts, says
-    waiting" bug. Resuming the paused run later simply means two runs can
-    be alive at once; their browsers, displays and data are fully
-    independent.
+    waiting" bug.
     """
     while True:
         try:
@@ -338,7 +320,7 @@ def health():
         "ai_inference": "browser (user's local Ollama via the AI bridge)",
         "ollama_model": OLLAMA_MODEL,
         "ollama": ollama_status_value,
-        # NEW — which host the auto-detect actually picked (blank
+        # Which host the auto-detect actually picked (blank
         # OLLAMA_HOST in .env no longer means "127.0.0.1 blindly": the
         # health endpoint shows the resolved host, so a Docker/WSL2
         # deployment can be diagnosed in one glance).
@@ -455,7 +437,7 @@ def cancel_application(session_id: str,
 
 
 # ---------------------------------------------------------------
-# NEW — AI bridge (local AI inference in the user's BROWSER)
+# AI bridge (local AI inference in the user's BROWSER)
 #
 # The backend KNOWS when it needs the model (eligibility prompt,
 # per-field form-matching prompt — it builds them as before) but the

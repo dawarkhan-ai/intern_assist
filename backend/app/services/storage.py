@@ -9,7 +9,7 @@ the API before storage is ever called.
     Neon (per user)
     profile_* tables (assembled dict)   → load_candidate_profile()
     resume_* tables (assembled dict)    → load_resume()
-    resumes.content (BYTEA PDF)         → resume_pdf_path() / bytes
+    resumes.content (BYTEA PDF)         → resume_pdf_path()
 """
 
 from pathlib import Path
@@ -66,11 +66,3 @@ def resume_pdf_path(user_id: str, check_exists: bool = True) -> Path:
     cache_path = cache_dir / f"{user_id}.pdf"
     cache_path.write_bytes(row.content)
     return cache_path
-
-
-def resume_pdf_bytes(user_id: str) -> bytes | None:
-    """Raw PDF bytes for the user's current resume (None if absent)."""
-    row = db_service.get_current_resume_file(user_id)
-    if row is not None:
-        return bytes(row.content)
-    return None

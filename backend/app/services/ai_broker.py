@@ -163,12 +163,6 @@ def submit_answer(session_id: str, task_id: str, content: str) -> bool:
     return False
 
 
-def pending_count(session_id: str) -> int:
-    """How many tasks are parked for the session (diagnostics)."""
-    with _lock:
-        return len(_tasks.get(session_id, []))
-
-
 def reset_state() -> None:
     """Forget everything (tests)."""
     with _lock:
