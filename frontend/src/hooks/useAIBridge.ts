@@ -81,7 +81,6 @@ export function useAIBridge(runId: string | null, active: boolean) {
     return () => {
       stopped = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runId, active])
 
   return { lastError }

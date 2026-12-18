@@ -15,7 +15,10 @@ export function useAuth(): AuthContextValue {
   return ctx
 }
 
-/** True when an ApiError means "your session expired — log in again". */
+/** True when an ApiError means "your session expired — log in again".
+ *  Only 401 qualifies: the backend answers 503 for DATABASE failures
+ *  (profile/resume writes during a Neon blip) — treating those as auth
+ *  errors used to log the user out mid-save and destroy their session. */
 export function isAuthError(error: Error | null): boolean {
-  return error instanceof ApiError && (error.status === 401 || error.status === 503)
+  return error instanceof ApiError && error.status === 401
 }

@@ -5,8 +5,8 @@
  *    localStorage so refreshing the page keeps you logged in
  *  - the same token is handed to api.ts (setAuthToken) so every call
  *    carries `Authorization: Bearer …`
- *  - guest mode ("Continue without account") keeps the legacy anonymous
- *    behaviour: runs work but are not persisted to any account
+ *  - there is no guest mode: every run reads/writes the logged-in
+ *    user's profile, resume and history, so an account is required
  */
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
@@ -27,7 +27,6 @@ function readStoredToken(): string | null {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(readStoredToken)
   const [user, setUser] = useState<User | null>(null)
-  const [isGuest, setIsGuest] = useState(false)
 
   // Derived, not stored: a session is "initializing" while a token exists
   // but has not produced a user yet (validation in-flight or failed — a
@@ -43,6 +42,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // so no extra setState is needed.
       return
     }
+    if (user !== null) {
+      // A fresh login/signup already fetched /auth/me — do not fetch it
+      // a second time just because the token state changed.
+      return
+    }
     let cancelled = false
     api
       .me()
@@ -50,21 +54,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!cancelled) setUser(me)
       })
       .catch(() => {
-          // Invalid/expired token or DB down — drop back to the login screen.
-          if (!cancelled) {
-            try {
-              localStorage.removeItem(TOKEN_KEY)
-            } catch {
-              /* private mode */
-            }
-            setToken(null)
-            setAuthToken(null)
-            setUser(null)
+        // Invalid/expired token or DB down — drop back to the login screen.
+        if (!cancelled) {
+          try {
+            localStorage.removeItem(TOKEN_KEY)
+          } catch {
+            /* private mode */
           }
-        })
+          setToken(null)
+          setAuthToken(null)
+          setUser(null)
+        }
+      })
     return () => {
       cancelled = true
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token])
 
   const applyToken = useCallback((newToken: string, me: User) => {
@@ -76,16 +81,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(newToken)
     setAuthToken(newToken)
     setUser(me)
-    setIsGuest(false)
   }, [])
 
   const login = useCallback(
     async (email: string, password: string) => {
       const { access_token } = await api.login(email, password)
-      // Fetch the profile right away so the header can greet the user.
-      setAuthToken(access_token)
-      const me = await api.me()
-      applyToken(access_token, me)
+      applyToken(access_token, await api.me())
     },
     [applyToken],
   )
@@ -109,26 +110,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(null)
     setAuthToken(null)
     setUser(null)
-    setIsGuest(false)
   }, [])
 
-  const continueAsGuest = useCallback(() => setIsGuest(true), [])
-
-  /** Guest header's "Log in" button → back to the auth screen. */
-  const backToLogin = useCallback(() => setIsGuest(false), [])
-
   const value = useMemo<AuthContextValue>(
-    () => ({
-      user,
-      isGuest,
-      isInitializing,
-      login,
-      signup,
-      logout,
-      continueAsGuest,
-      backToLogin,
-    }),
-    [user, isGuest, isInitializing, login, signup, logout, continueAsGuest, backToLogin],
+    () => ({ user, isInitializing, login, signup, logout }),
+    [user, isInitializing, login, signup, logout],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

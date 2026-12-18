@@ -1,6 +1,7 @@
 /**
- * Login / signup screen — shown until the visitor signs in or picks
- * "Continue without account" (legacy anonymous mode, unchanged flow).
+ * Login / signup screen — shown until the visitor signs in. There is no
+ * guest mode: every run reads/writes the logged-in user's profile,
+ * resume and history, so an account is required.
  */
 
 import { useState, type FormEvent } from 'react'
@@ -10,7 +11,7 @@ import { API_URL } from '../api'
 type Mode = 'login' | 'signup'
 
 export default function AuthPanel({ healthReady }: { healthReady: boolean }) {
-  const { login, signup, continueAsGuest } = useAuth()
+  const { login, signup } = useAuth()
   const [mode, setMode] = useState<Mode>('login')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -116,18 +117,11 @@ export default function AuthPanel({ healthReady }: { healthReady: boolean }) {
           )}
         </p>
 
-        <div className="auth-divider">
-          <span>or</span>
-        </div>
-
-        <button type="button" className="btn btn-ghost btn-block" onClick={continueAsGuest}>
-          Continue without account (legacy mode)
-        </button>
-        <p className="auth-guest-note">
-          Guest mode is the original behaviour — runs work, but nothing is
-          saved to an account.{' '}
-          {healthReady ? '' : `Backend at ${API_URL} is not reachable yet.`}
-        </p>
+        {healthReady ? null : (
+          <p className="auth-guest-note">
+            Backend at {API_URL} is not reachable yet.
+          </p>
+        )}
       </div>
     </div>
   )
