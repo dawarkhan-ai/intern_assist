@@ -216,12 +216,12 @@ class VncManager:
         # endpoint so the panel can explain WHY instead of failing dumbly).
         self._last_error: dict[str, str] = {}
         self._last_heal: dict[str, float] = {}
-        # NEW — count of viewer WebSocket bridges currently pumping bytes
-        # for this session. The status-poll self-heal path checks this
-        # before respawning x11vnc: a respawn kills every active viewer's
-        # TCP connection, so we only do it when the x11vnc PROCESS is
-        # actually dead (poll() is not None), never just because a banner
-        # probe transiently failed while a viewer is connected.
+        # Count of viewer WebSocket bridges currently pumping bytes for
+        # this session. The status-poll self-heal path checks this before
+        # respawning x11vnc: a respawn kills every active viewer's TCP
+        # connection, so we only do it when the x11vnc PROCESS is actually
+        # dead (poll() is not None), never just because a banner probe
+        # transiently failed while a viewer is connected.
         self._active_viewers: dict[str, int] = {}
 
     # -----------------------------------------------------------
@@ -231,9 +231,6 @@ class VncManager:
         with self._lock:
             handle = self._handles.get(session_id)
             return handle
-
-    def is_active(self, session_id: str) -> bool:
-        return self.get(session_id) is not None
 
     def pair_alive(self, session_id: str) -> bool:
         """True when BOTH managed OS processes of the pair still run.
