@@ -38,7 +38,7 @@ PORTAL_CONFIG = {
     # the exact selector of THIS page's file input.
     "generic_resume_file_input": "input[type='file']",
     "uploaded_file_name": ".has-resume .uploadedFileName",
-    "download_file_link": ".has-resume a.downloadFile[href]",
+    "download_file_link": ".has-resume a.downloadFileref]",
     "email_edit_button": "button.communication-channel__value-email-edit",
     "resume_max_mb": 1,
     "resume_allowed_extensions": (".doc", ".docx", ".html", ".pdf", ".txt"),
@@ -376,7 +376,6 @@ def canonical(value):
         "contact_no": "phone",
         "phone_country_code": "phone_country_code",
         "country_code": "phone_country_code",
-        "country": "nationality",
         "nationality": "nationality",
         "citizenship": "nationality",
         "city": "city",
@@ -1094,8 +1093,8 @@ def _click_first_visible(page, selector, timeout_ms=4000):
 # scraped selectors can go stale while a perfectly ordinary
 # "Apply now" button sits on the page.
 _GENERIC_APPLY_SELECTORS = [
-    'a[href*="/apply"]',
-    'a[href*="/Apply"]',
+    '[href*="/apply"]',
+    '[href*="/Apply"]',
     'button:has-text("Apply now")',
     'a:has-text("Apply now")',
     '[role="button"]:has-text("Apply now")',
@@ -1141,7 +1140,7 @@ def _apply_action_selectors(action):
     url = action.get("url")
     tag = (action.get("tag") or "").lower()
     if url and tag == "a":
-        selectors.append(f'a[href="{_css_attr_escape(url)}"]')
+        selectors.append(f'[href="{_css_attr_escape(url)}"]')
 
     # 4. Text — the tag's own engine first, then the generic tags.
     text = str(action.get("text") or "").strip()
@@ -1342,7 +1341,7 @@ def click_next_button(page, button_data, logger):
         return False
 
 
-def merge(rule_output, ai_output=None):
+def merge(rule_output, ai_output=None, remaining_web_data=None):
 
     rule_output = rule_output or {}
     ai_output = ai_output or {}
@@ -1392,12 +1391,13 @@ def merge(rule_output, ai_output=None):
     # 3. Carry rule_map's unmatched fields through as
     # remaining_web_data — filler's "unmatched required field" safety net
     # reads this key and it would be silently DROPPED here, making the
-    # check dead code. Fields already covered by the AI mapper (mapped
-    # fields or manual entries) are excluded, otherwise filler would
-    # double-report them as failed.
+    # check dead code. rule_map returns the residual as a SEPARATE second
+    # return value, so the caller passes it in; fields already covered by
+    # the AI mapper (mapped fields or manual entries) are excluded,
+    # otherwise filler would double-report them as failed.
     unmatched_fields = []
 
-    for field in ((rule_output.get("remaining_web_data") or {}).get("fields") or []):
+    for field in ((remaining_web_data or {}).get("fields") or []):
         if not isinstance(field, dict):
             continue
         if get_field_key(field) in seen_field_keys:
