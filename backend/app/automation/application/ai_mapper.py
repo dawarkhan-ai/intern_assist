@@ -6,7 +6,7 @@ import re
 # BRIDGE — the user's browser runs the prompt on THEIR OWN Ollama
 # (app/services/ai_broker.py). The backend-side shared client below is
 # only the fallback for a native same-machine deployment.
-from app.core.config import AI_BRIDGE_TIMEOUT_SECONDS
+from app.core.config import OLLAMA_MODEL
 from app.core.ollama_status import get_client, is_available
 from app.services import ai_broker
 from app.services.session_store import store
@@ -15,7 +15,11 @@ logger = logging.getLogger("autofill")
 
 
 def ai_map(remaining_fields, resume_data, candidate_profile,
-           model="phi4-mini:3.8b-q4_K_M", session_id=None):
+           model=None, session_id=None):
+
+    # None = use the single configured default (app.core.config) instead
+    # of a second hardcoded copy that can drift away from it.
+    model = model or OLLAMA_MODEL
 
     # ==========================================
     # 1. NORMALIZE INPUT DATA
@@ -56,10 +60,14 @@ def ai_map(remaining_fields, resume_data, candidate_profile,
             "manual_required_fields": []
         }
 
-    resume_personal = resume_data.get("personal_information", {})
-    candidate_personal = candidate_profile.get("personal_information", {})
+    # `or {}` (NOT .get(k, {})) — a JSON null section (e.g.
+    # "personal_information": null) would make .get return None and the
+    # helpers below crash with AttributeError/TypeError.
+    resume_personal = resume_data.get("personal_information") or {}
+    candidate_personal = candidate_profile.get("personal_information") or {}
 
-    application_answers = candidate_profile.get("application_answers", {})
+    application_answers = \
+        candidate_profile.get("application_answers") or {}
 
     # ==========================================
     # 2. HELPER FUNCTIONS
@@ -501,10 +509,10 @@ OUTPUT:
                     "field_match",
                     prompt,
                     model,
-                    AI_BRIDGE_TIMEOUT_SECONDS,
                     cancel_check=lambda: store.is_cancelled(session_id),
                 )
 
+            value = None
             if bridge_content:
 
                 try:
@@ -521,56 +529,64 @@ OUTPUT:
 
                 except Exception as e:
 
-                    logger.warning("AI bridge error on '%s': %s", label, e)
+                    # The browser answered with garbage (truncated JSON,
+                    # an error page, …). That must behave exactly like the
+                    # eligibility check: fall through to the backend-side
+                    # model instead of silently dropping the field.
+                    logger.warning(
+                        "AI bridge returned invalid JSON on '%s': %s — "
+                        "falling back to the backend model.", label, e)
+
+                    bridge_content = None
+
+            if not bridge_content:
+
+                if not is_available(logger):
 
                     value = None
 
-            elif not is_available(logger):
+                else:
 
-                value = None
+                    try:
 
-            else:
+                        response = get_client().chat(
 
-                try:
+                            model=model,
 
-                    response = get_client().chat(
+                            messages=[
+                                {
+                                    "role": "user",
+                                    "content": prompt
+                                }
+                            ],
 
-                        model=model,
+                            format="json",
 
-                        messages=[
-                            {
-                                "role": "user",
-                                "content": prompt
+                            options={
+                                "temperature": 0,
+                                "num_ctx": 16384,
+                                "num_predict": 256
                             }
-                        ],
 
-                        format="json",
+                        )
 
-                        options={
-                            "temperature": 0,
-                            "num_ctx": 16384,
-                            "num_predict": 256
-                        }
+                        content = response["message"]["content"]
 
-                    )
+                        result = json.loads(content)
 
-                    content = response["message"]["content"]
+                        value = result.get("value")
 
-                    result = json.loads(content)
+                        if not is_empty(value):
+                            value_source = "llm"
 
-                    value = result.get("value")
+                        else:
+                            value = None
 
-                    if not is_empty(value):
-                        value_source = "llm"
+                    except Exception as e:
 
-                    else:
+                        logger.warning("AI model error on '%s': %s", label, e)
+
                         value = None
-
-                except Exception as e:
-
-                    logger.warning("AI model error on '%s': %s", label, e)
-
-                    value = None
 
             # ======================================
             # 13. DROPDOWN VALIDATION
@@ -581,26 +597,28 @@ OUTPUT:
         if value is not None:
 
             # Dropdown/selectbox types must be validated, otherwise an
-            # unvalidated LLM value can fail later in the filler.
+            # unvalidated LLM value can fail later in the filler. The
+            # scraper signals a multi-select via the ``multiple`` flag
+            # (its ``type`` is the tag name — "select-multiple" never
+            # occurs), so route those through the list validator.
             if field_type in [
                 "select", "select-one", "combobox",
                 "dropdown", "selectbox",
             ]:
 
-                value = validate_dropdown(
-                    value,
-                    options
-                )
+                if field.get("multiple"):
 
-                if value is None:
-                    value_source = None
+                    value = validate_multiple_dropdown(
+                        value,
+                        options
+                    )
 
-            elif field_type == "select-multiple":
+                else:
 
-                value = validate_multiple_dropdown(
-                    value,
-                    options
-                )
+                    value = validate_dropdown(
+                        value,
+                        options
+                    )
 
                 if value is None:
                     value_source = None
@@ -680,6 +698,17 @@ OUTPUT:
 
             "name": field.get("name"),
             "id": field.get("id"),
+
+            # Stable attributes carried through for filler's
+            # resolve_locator fallbacks (the scraped CSS selector goes
+            # stale on SPA re-renders; id/name/autocomplete/placeholder
+            # survive) and its input-type aware fills. Without them the
+            # AI-mapped fields lose every fallback the rule-mapped ones
+            # have.
+            "autocomplete": field.get("autocomplete"),
+            "placeholder": field.get("placeholder"),
+            "tag": field.get("tag"),
+            "input_type": field.get("input_type"),
 
             # bool() — a None `required` must not leak into mapped fields
             # and made filler treat required fields as optional.
