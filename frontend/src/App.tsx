@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { API_URL, api } from './api'
 import { useAuth } from './useAuth'
 import { useRun } from './hooks/useRun'
+import { useAIBridge } from './hooks/useAIBridge'
+import { useLocalAIStatus } from './hooks/useLocalAIStatus'
 import { isTerminal } from './types'
 import AuthPanel from './components/AuthPanel'
 import BrowserView from './components/BrowserView'
@@ -27,6 +29,14 @@ export default function App() {
     dismiss,
     setRunId,
   } = useRun()
+
+  // NEW — LOCAL AI IN THIS BROWSER. The header chip probes the user's
+  // own Ollama DIRECTLY (the backend cannot see the model on this
+  // machine when it runs in the cloud), and while a run is active the
+  // bridge relays the backend's parked AI prompts to that same local
+  // model and posts the answers back — see hooks/useAIBridge.ts.
+  const localAI = useLocalAIStatus()
+  useAIBridge(run?.id ?? null, !!run && !isTerminal(run.status))
 
   const showTabs = user !== null
 
@@ -152,23 +162,27 @@ export default function App() {
               db: {health.database ?? 'unknown'}
             </span>
           )}
-          {health && (
-            <span
-              className={`chip${health.ollama && !health.ollama.startsWith('reachable') ? ' chip-error' : ''}`}
-              title={
-                health.ollama && !health.ollama.startsWith('reachable')
-                  ? `Local AI (Ollama ${health.ollama_model}) unavailable: ${health.ollama}`
-                  : `Local AI (Ollama ${health.ollama_model}): ${health.ollama ?? 'checking…'}`
-              }
-            >
-              AI:{' '}
-              {health.ollama
-                ? health.ollama.startsWith('reachable')
-                  ? 'ready'
-                  : 'unavailable'
-                : health.ollama_model}
-            </span>
-          )}
+          {/* NEW — probes the user's OWN Ollama from this browser
+              (15 s cadence). The backend's ollama fields are now only
+              the fallback client's status, so the chip no longer uses
+              them. Tooltip shows the exact reason when unavailable. */}
+          <span
+            className={`chip${localAI && !localAI.reachable ? ' chip-error' : ''}`}
+            title={
+              localAI
+                ? localAI.reachable
+                  ? `Local AI (Ollama ${localAI.model}) ready at ${localAI.url} — inference runs on this computer`
+                  : `Local AI unavailable: ${localAI.detail ?? 'not reachable'}`
+                : 'Checking the local AI (Ollama) on this computer…'
+            }
+          >
+            AI:{' '}
+            {localAI
+              ? localAI.reachable
+                ? 'ready'
+                : 'unavailable'
+              : 'checking…'}
+          </span>
           {user ? (
             <>
               <span className="chip chip-user" title={user.email}>
