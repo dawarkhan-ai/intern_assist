@@ -2,39 +2,28 @@
  * One hook drives the whole page:
  *  - polls GET /applications/{id} every 2s while the run is alive
  *    (polling stops once the status is terminal)
- *  - exposes start / cancel mutations (CHANGED — the resume mutation
- *    was removed together with the manual Resume button: the backend's
- *    auto-continue watcher resumes the run when the user acts in the
- *    shared browser)
+ *  - exposes the cancel mutation (the backend's auto-continue watcher
+ *    resumes a paused run by itself when the user acts in the shared
+ *    browser — there is no resume call from the UI)
  *  - remembers the active run id in localStorage, so refreshing the
  *    page reattaches to the run still going in the Chrome window
  *
- * CHANGED (Neon/JWT integration): the api layer sends the logged-in
- * user's bearer token automatically, so runs started here belong to
- * that user; setRunId is exposed for the History tab to reattach.
+ * The api layer sends the logged-in user's bearer token automatically,
+ * so runs started here belong to that user; setRunId is exposed for the
+ * History tab to reattach. The ['run'] queries are invalidated when the
+ * signed-in user changes, so a permanent 401/404 error state captured
+ * before a login does not stick around after it.
  */
 
 import { useCallback, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, api } from '../api'
+import { api, isTransientError } from '../api'
+import { useAuth } from '../useAuth'
 import { isTerminal } from '../types'
 
 const STORAGE_KEY = 'intern-assist:active-run-id'
 
 const POLL_INTERVAL_MS = 2000
-
-/**
- * Is this poll failure transient (backend restarting, network blip) or
- * permanent (unknown session, not ours)? A TRANSIENT error used to stop
- * polling FOREVER (retry: false + refetchInterval → false on any error):
- * one blip mid-run and the live view froze / the run looked gone until a
- * backend rebuild — exactly the "process disappears, says waiting"
- * report. Transient errors now keep polling; only a real 4xx gives up.
- */
-function isTransientError(error: unknown): boolean {
-  const status = error instanceof ApiError ? error.status : 0
-  return status === 0 || status >= 500
-}
 
 function readStoredRunId(): string | null {
   try {
@@ -46,6 +35,7 @@ function readStoredRunId(): string | null {
 
 export function useRun() {
   const queryClient = useQueryClient()
+  const { user } = useAuth()
   const [runId, setRunId] = useState<string | null>(readStoredRunId)
 
   // Keep localStorage in sync with the active run.
@@ -60,6 +50,16 @@ export function useRun() {
       // private mode etc. — the app still works without persistence
     }
   }, [runId])
+
+  // A reload with a stored run id and an expired token captures a 401 as
+  // a PERMANENT error (retry: false) that survives the re-login (the
+  // queryKey never changes). Refetch the run queries once the signed-in
+  // user is known so the banner clears itself.
+  const userId = user?.email ?? null
+  useEffect(() => {
+    if (userId === null) return
+    void queryClient.invalidateQueries({ queryKey: ['run'] })
+  }, [userId, queryClient])
 
   const runQuery = useQuery({
     queryKey: ['run', runId],
@@ -92,15 +92,6 @@ export function useRun() {
     refetchInterval: 15000,
   })
 
-  const startMutation = useMutation({
-    mutationFn: (url: string) => api.startRun({ url }),
-    onSuccess: (data) => {
-      setRunId(data.session.id)
-      // show the new session immediately, polling takes over from here
-      queryClient.setQueryData(['run', data.session.id], data)
-    },
-  })
-
   const cancelMutation = useMutation({
     mutationFn: () => {
       if (runId === null) throw new Error('No active run')
@@ -114,9 +105,8 @@ export function useRun() {
   /** Forget the current run (its history stays in the backend). */
   const dismiss = useCallback(() => {
     setRunId(null)
-    startMutation.reset()
     cancelMutation.reset()
-  }, [startMutation, cancelMutation])
+  }, [cancelMutation])
 
   return {
     runId,
@@ -125,10 +115,9 @@ export function useRun() {
     isLoading: runQuery.isLoading,
     pollError: runQuery.error as Error | null,
     health: healthQuery.data,
-    start: startMutation,
     cancel: cancelMutation,
     dismiss,
-    /** NEW — used by the History tab to reattach to a stored session. */
+    /** Used by the History tab to reattach to a stored session. */
     setRunId,
   }
 }

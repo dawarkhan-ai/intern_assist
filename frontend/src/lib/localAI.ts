@@ -49,9 +49,12 @@ const OLLAMA_MODEL: string =
   (import.meta.env.VITE_OLLAMA_MODEL as string | undefined) ??
   'phi4-mini:3.8b-q4_K_M'
 
-/** Hard cap for one chat request — the small model can be slow on a
- *  long resume, but the browser must never wait forever either. */
-const CHAT_TIMEOUT_MS = 180_000
+/** Hard cap for one chat request. Must stay BELOW the backend's
+ *  AI_BRIDGE_TIMEOUT_SECONDS (90 s by default): the run thread drops the
+ *  task at 90 s, so a browser answer arriving later can never land —
+ *  a slower-but-still-running local model would only waste GPU/CPU on
+ *  work the backend already abandoned. */
+const CHAT_TIMEOUT_MS = 85_000
 
 export interface LocalAIStatus {
   reachable: boolean
@@ -161,9 +164,15 @@ export async function ollamaChat(
 }
 
 /** AI bridge relay: run the backend's parked prompt on the local
- *  Ollama and return the RAW reply text. The backend parses it. */
+ *  Ollama and return the RAW reply text. The backend parses it.
+ *
+ *  The model is ALWAYS the locally validated one (VITE_OLLAMA_MODEL —
+ *  the same model the header chip probes): the chip is the early
+ *  diagnosis for exactly this call. Using the backend's task.model
+ *  instead silently broke every task whenever the two names diverged
+ *  (chip said "ready", /api/chat answered 404 "model not found"). */
 export async function runBridgeTask(task: AIBridgeTask): Promise<string> {
-  return ollamaChat(task.prompt, { model: task.model || undefined })
+  return ollamaChat(task.prompt)
 }
 
 // -----------------------------------------------------------------
@@ -282,5 +291,3 @@ export async function parseResumeText(
     }
   }
 }
-
-export { OLLAMA_URL, OLLAMA_MODEL }
