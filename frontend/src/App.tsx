@@ -9,6 +9,7 @@ import { isTerminal } from './types'
 import AuthPanel from './components/AuthPanel'
 import BrowserView from './components/BrowserView'
 import HistoryPanel from './components/HistoryPanel'
+import JobDiscoveryPanel from './components/JobDiscoveryPanel'
 import JobQueueForm from './components/JobQueueForm'
 import LogsPanel from './components/LogsPanel'
 import ModelsPanel from './components/ModelsPanel'
@@ -287,6 +288,36 @@ export default function App() {
 
           {tab === 'run' && (
             <>
+              <JobDiscoveryPanel
+                onSendToJobQueue={(urls) => {
+                  const selected = getSelectedModels()
+                  void api
+                    .startJobQueueBatch(urls, {
+                      eligibility_model: selected.eligibility,
+                    })
+                    .then((data) => {
+                      const ids = data.sessions.map((s) => s.id)
+                      setJobQueueIds((prev) => [...prev, ...ids])
+                      if (ids.length > 0) setActiveJobCheckId(ids[0])
+                    })
+                }}
+                onSendToAppQueue={(urls) => {
+                  const selected = getSelectedModels()
+                  void api
+                    .startRunBatch(urls, {
+                      eligibility_model: selected.eligibility,
+                      field_matching_model: selected.fieldMatching,
+                      skip_eligibility: true,
+                    })
+                    .then((data) => {
+                      const newIds = data.sessions.map((s) => s.id)
+                      setQueueIds((prev) => [...prev, ...newIds])
+                      if (newIds.length > 0 && !activeRunIdRef.current) {
+                        setRunId(newIds[0])
+                      }
+                    })
+                }}
+              />
               <JobQueueForm
                 jobQueueIds={jobQueueIds}
                 onJobQueueStart={(ids) => {

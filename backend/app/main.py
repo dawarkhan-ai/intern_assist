@@ -71,6 +71,7 @@ from app.routers import auth as auth_router
 from app.routers import user_data
 from app.routers import browser_router  # remote browser control (VNC/noVNC)
 from app.services import ai_broker  # AI bridge (browser inference)
+from app.services.job_discovery import JobDiscoveryError, discover_jobs
 from app.services.runner import run_job_application, run_job_eligibility_check
 from app.automation.application.exceptions import ApplicationCancelled
 from app.services.session_store import (
@@ -191,6 +192,16 @@ class JobQueueBatchCreate(BaseModel):
         if not cleaned:
             raise ValueError("Provide at least one job URL.")
         return cleaned
+
+
+class JobDiscoverRequest(BaseModel):
+    """POST /jobs/discover: fetch open jobs from Greenhouse, Lever,
+    Ashby, Workable, or SmartRecruiters public job board APIs."""
+    provider: str = "auto"
+    company: str = Field(..., min_length=1, max_length=300)
+    query: str | None = None
+    location: str | None = None
+    limit: int = Field(default=25, ge=1, le=100)
 
 
 class ApplicationBatchCreate(BaseModel):
@@ -401,6 +412,23 @@ def create_application(payload: ApplicationCreate,
     logger.info("Started session %s for user %s (%s)",
                 session["id"], user_id, session["url"])
     return {"session": session}
+
+
+@app.post("/jobs/discover")
+def discover_jobs_endpoint(payload: JobDiscoverRequest,
+                           user: User = Depends(get_current_user)):
+    """Discover open jobs via public ATS APIs (Greenhouse, Lever, Ashby,
+    Workable, SmartRecruiters)."""
+    try:
+        return discover_jobs(
+            payload.provider,
+            payload.company,
+            query=payload.query,
+            location=payload.location,
+            limit=payload.limit,
+        )
+    except JobDiscoveryError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @app.post("/jobs/batch", status_code=202)

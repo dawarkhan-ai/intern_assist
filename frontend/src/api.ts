@@ -16,6 +16,8 @@ import type {
   BrowserStatusResponse,
   CandidateProfileResponse,
   HealthResponse,
+  JobDiscoverRequest,
+  JobDiscoverResponse,
   ResumeFileMeta,
   ResumeTextResponse,
   RunResponse,
@@ -145,6 +147,13 @@ export const api = {
   /** POST /applications/{id}/cancel — abort a run. */
   cancelRun: (id: string) =>
     request<RunResponse>(`/applications/${id}/cancel`, { method: 'POST' }),
+
+  /** POST /jobs/discover — fetch open jobs from Greenhouse, Lever, Ashby, etc. */
+  discoverJobs: (payload: JobDiscoverRequest) =>
+    request<JobDiscoverResponse>('/jobs/discover', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   /** POST /jobs/batch — Job Queue stage: check eligibility for up to 10 job URLs. */
   startJobQueueBatch: (

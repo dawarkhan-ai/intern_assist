@@ -105,6 +105,40 @@ export interface BatchStartResponse {
   queued: number
 }
 
+export type JobBoardProvider =
+  | 'auto'
+  | 'greenhouse'
+  | 'lever'
+  | 'ashby'
+  | 'workable'
+  | 'smartrecruiters'
+
+export interface DiscoveredJob {
+  id: string
+  title: string
+  company: string
+  location: string
+  department: string
+  url: string
+  provider: string
+  published_at?: string | number | null
+}
+
+export interface JobDiscoverRequest {
+  provider: JobBoardProvider
+  company: string
+  query?: string
+  location?: string
+  limit?: number
+}
+
+export interface JobDiscoverResponse {
+  provider: string
+  company: string
+  total: number
+  jobs: DiscoveredJob[]
+}
+
 /** NEW — response of GET /applications (sessions list). */
 export interface SessionListResponse {
   sessions: Run[]
