@@ -28,6 +28,7 @@ How each AI feature flows now:
 
 | Feature | How it works |
 |---|---|
+| Job discovery (ATS APIs) | `POST /jobs/discover` fetches open roles from Greenhouse, Lever, Ashby, Workable, and SmartRecruiters public APIs (`job_discovery.py`) → select up to 10 jobs and send to Job Queue or Application Queue |
 | Resume parsing (profile auto-fill) | backend extracts raw PDF text on the fly (`GET /me/resume/text`) → **browser** parses it with the user's selected Ollama model → auto-fills the Candidate Profile form (no parsed-resume DB tables) |
 | Eligibility check (Job Queue) | `POST /jobs/batch` scrapes each job URL and parks the prompt + model config in `ai_broker` → **browser** runs it on the user's Ollama → eligible jobs automatically pass to the Application Queue |
 | Form field matching (Application Queue) | `POST /applications/batch` skips eligibility checking, clicks **Apply**, and uses the AI bridge to map remaining form fields with `candidate_profile` only |
