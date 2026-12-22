@@ -3,7 +3,6 @@
 # mcr.microsoft.com/playwright/python:v1.49.1-jammy) — the bundled
 # Chromium must match the installed driver. Bump the two together.
 playwright==1.49.1
-ollama>=0.3.0
 fastapi>=0.110.0
 # [standard] is REQUIRED: it pulls in the 'websockets' library without
 # which uvicorn rejects every WebSocket upgrade with

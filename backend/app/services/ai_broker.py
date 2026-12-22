@@ -1,27 +1,9 @@
 """The AI request broker — the backend hands AI work to the BROWSER.
 
-WHY this module exists (the "local AI placement" change):
-
-The local Ollama model used to be called from the backend. That only
-works when the backend runs on the SAME machine as Ollama. As soon as
-the backend is deployed to the cloud (and the frontend too), the
-backend can no longer reach the model running on the user's own
-computer — while the user's BROWSER can, because the browser runs on
-that machine.
-
-The new topology:
-
-    Frontend (Browser)
-          |
-          ├──────> Cloud Backend      (app data: auth, profile, runs…)
-          |
-          └──────> Local AI (Ollama)  (ALL inference, on the user's PC)
-
-The backend still KNOWS when it needs the model (the eligibility
-prompt, the per-field form-matching prompts — it builds them exactly
-as before). But instead of calling Ollama itself, it parks the prompt
-in this broker and BLOCKS the run thread until the browser delivers
-the answer:
+Ollama models run ONLY on the user's computer, so the backend never
+calls Ollama directly. Instead, it parks the prompt/messages and
+model-specific configuration in this broker and BLOCKS the run thread
+until the browser delivers the answer:
 
     1. run thread      → ai_broker.request_inference(...)   (blocks)
     2. frontend polls  → GET /applications/{id}/ai/next     (task out)
@@ -32,10 +14,8 @@ the answer:
 Fail-safe behaviour (a run must never hang on the browser):
 
 * ``request_inference`` waits at most ``AI_BRIDGE_TIMEOUT_SECONDS``
-  (config) — on timeout it returns ``None`` and the caller falls back
-  to the backend-side Ollama client (still useful for a native
-  same-machine deployment) or skips the AI step, exactly like the old
-  "model unavailable" path.
+  (config) — on timeout it returns ``None`` and the caller skips the
+  AI step.
 * A cancelled run is detected via a ``cancel_check`` callback and also
   returns ``None`` immediately.
 * Tasks are removed from the queue the moment they are answered,
@@ -55,11 +35,25 @@ logger = logging.getLogger("ai_broker")
 class _PendingTask:
     """One parked inference request waiting for the browser."""
 
-    def __init__(self, kind: str, prompt: str, model: str) -> None:
+    def __init__(
+        self,
+        kind: str,
+        prompt: str,
+        model: str,
+        *,
+        messages: list[dict[str, str]] | None = None,
+        options: dict | None = None,
+        think: bool | None = None,
+        response_format: str = "json",
+    ) -> None:
         self.id = uuid.uuid4().hex
         self.kind = kind                 # "eligibility" | "field_match"
         self.prompt = prompt
         self.model = model
+        self.messages = messages
+        self.options = options
+        self.think = think
+        self.response_format = response_format
         self.created_at = time.time()
         self.done = threading.Event()
         self.content: str | None = None  # the raw model output text
@@ -70,6 +64,10 @@ class _PendingTask:
             "kind": self.kind,
             "prompt": self.prompt,
             "model": self.model,
+            "messages": self.messages,
+            "options": self.options,
+            "think": self.think,
+            "format": self.response_format,
             "created_at": self.created_at,
         }
 
@@ -97,6 +95,11 @@ def _pop_task(session_id: str, task: _PendingTask) -> None:
 
 def request_inference(session_id: str, kind: str, prompt: str,
                       model: str,
+                      *,
+                      messages: list[dict[str, str]] | None = None,
+                      options: dict | None = None,
+                      think: bool | None = None,
+                      response_format: str = "json",
                       timeout_seconds: int | None = None,
                       cancel_check=None) -> str | None:
     """Park an inference request and wait for the browser's answer.
@@ -104,11 +107,16 @@ def request_inference(session_id: str, kind: str, prompt: str,
     Returns the raw model output (the same string an Ollama chat reply
     would carry in ``message.content``), or ``None`` when the browser
     did not answer in time / the run was cancelled / the waiter gave up
-    for any other reason. ``None`` always means "fall back or skip" —
-    never an exception.
+    for any other reason.
     """
     timeout = timeout_seconds or AI_BRIDGE_TIMEOUT_SECONDS
-    task = _PendingTask(kind, prompt, model)
+    task = _PendingTask(
+        kind, prompt, model,
+        messages=messages,
+        options=options,
+        think=think,
+        response_format=response_format,
+    )
     with _lock:
         _tasks.setdefault(session_id, []).append(task)
 
@@ -131,8 +139,8 @@ def request_inference(session_id: str, kind: str, prompt: str,
             if time.monotonic() >= deadline:
                 logger.warning(
                     "AI bridge: no browser answer within %ss — the task "
-                    "is dropped and the caller falls back. Is the tab "
-                    "open and is the local Ollama running?", timeout)
+                    "is dropped. Is the browser tab open and is local "
+                    "Ollama running?", timeout)
                 return None
     finally:
         _pop_task(session_id, task)

@@ -8,7 +8,6 @@ the API before storage is ever called.
 
     Neon (per user)
     profile_* tables (assembled dict)   → load_candidate_profile()
-    resume_* tables (assembled dict)    → load_resume()
     resumes.content (BYTEA PDF)         → resume_pdf_path()
 """
 
@@ -34,20 +33,6 @@ def load_candidate_profile(user_id: str) -> dict:
             "No candidate profile stored for this user — fill it in the "
             "'My data' tab (PUT /me/profile) before starting a run.")
     return profile
-
-
-# ---------------------------------------------------------------
-# Parsed resume (structured resume_* tables, assembled dict)
-# ---------------------------------------------------------------
-def load_resume(user_id: str) -> dict:
-    """Structured resume for a run — the user's parsed resume rows."""
-    resume = db_service.resume_as_dict(user_id)
-    if not resume:
-        raise StorageError(
-            "No parsed resume stored for this user — upload the resume "
-            "PDF in the 'My data' tab (POST /me/resume) before starting "
-            "a run.")
-    return resume
 
 
 # ---------------------------------------------------------------

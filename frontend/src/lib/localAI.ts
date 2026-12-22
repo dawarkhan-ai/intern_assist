@@ -2,76 +2,74 @@
  * The LOCAL AI client — runs in the USER'S browser and talks to the
  * user's OWN Ollama instance directly.
  *
- * WHY (the "local AI placement" change): the model lives on the user's
- * computer, so the only client that can reach it is the page loaded in
- * that user's browser — no matter where the frontend or the backend
- * are hosted:
+ * Ollama models live ONLY on the user's computer:
+ *   1. Health probe (header chip + Models tab) — checkLocalAI()
+ *   2. AI bridge relay — runBridgeTask()
+ *   3. Resume parsing — parseResumeText()
  *
- *     Frontend (Browser)
- *           |
- *           ├──────> Cloud Backend      (app data: auth, runs, storage)
- *           |
- *           └──────> Local AI (Ollama)  (ALL inference — this file)
- *
- * Responsibilities:
- *
- *  1. Health probe (the header chip) — checkLocalAI(): GET / must say
- *     "Ollama is running" AND the model must be pulled (/api/show).
- *  2. AI bridge relay — runBridgeTask(): the cloud backend parks an
- *     inference prompt (eligibility, form field matching) and THIS
- *     browser runs it on the local Ollama, then posts the raw reply
- *     back to the backend. The backend parses it like any Ollama
- *     response.
- *  3. Resume parsing — parseResumeText(): the backend extracts the
- *     raw PDF text (PyMuPDF, not AI); this module turns the text into
- *     the structured resume JSON with the local model and the result
- *     goes back to the backend (POST /me/resume/parse {"resume": …}).
- *
- * Configuration (frontend/.env):
- *   VITE_OLLAMA_URL    default http://localhost:11434
- *   VITE_OLLAMA_MODEL  default phi4-mini:3.8b-q4_K_M
- *
- * CORS note: Ollama only accepts requests from allowed origins. From
- * localhost frontends this works out of the box; for a REMOTELY
- * hosted frontend start Ollama with OLLAMA_ORIGINS="*" (Windows: set
- * the OLLAMA_ORIGINS environment variable, then restart Ollama).
- * See the README section "Local AI — Ollama on the user's computer".
+ * Uses the exact best-test prompts and Ollama configurations from
+ * ModelEvaluation/temp.txt:
+ *   Resume Parsing:
+ *     - qwen3.5:2b-q4_K_M          -> test3 (think=false, num_ctx=4096, num_predict=1600)
+ *     - llama3.2:1b-instruct-q4_K_M -> test1 (num_ctx=8192)
  */
 
 import type { AIBridgeTask } from '../types'
+import { getSelectedModels } from './modelConfig'
 
-const OLLAMA_URL: string = (
+export const OLLAMA_URL: string = (
   (import.meta.env.VITE_OLLAMA_URL as string | undefined) ??
   'http://localhost:11434'
 ).replace(/\/+$/, '')
 
-const OLLAMA_MODEL: string =
-  (import.meta.env.VITE_OLLAMA_MODEL as string | undefined) ??
-  'phi4-mini:3.8b-q4_K_M'
-
 /** Hard cap for one chat request. Must stay BELOW the backend's
- *  AI_BRIDGE_TIMEOUT_SECONDS (90 s by default): the run thread drops the
- *  task at 90 s, so a browser answer arriving later can never land —
- *  a slower-but-still-running local model would only waste GPU/CPU on
- *  work the backend already abandoned. */
+ *  AI_BRIDGE_TIMEOUT_SECONDS (90 s by default). */
 const CHAT_TIMEOUT_MS = 85_000
 
 export interface LocalAIStatus {
   reachable: boolean
   model: string
   url: string
-  /** Human-readable reason when not reachable (chip tooltip). */
+  /** Per-model availability map (true = pulled in local Ollama). */
+  modelsStatus?: Record<string, boolean>
+  missingModels?: string[]
+  /** Human-readable reason when not reachable or model missing. */
   detail?: string
 }
 
-/** GET / → "Ollama is running", then /api/show → the model exists. */
-export async function checkLocalAI(): Promise<LocalAIStatus> {
+async function isModelPulled(model: string): Promise<boolean> {
+  try {
+    const show = await fetch(`${OLLAMA_URL}/api/show`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model }),
+    })
+    return show.ok
+  } catch {
+    return false
+  }
+}
+
+/** GET / → "Ollama is running", then /api/show for each selected model. */
+export async function checkLocalAI(modelsToCheck?: string[]): Promise<LocalAIStatus> {
+  const selected = getSelectedModels()
+  const uniqueModels = Array.from(
+    new Set(
+      (modelsToCheck ?? [
+        selected.resumeParsing,
+        selected.eligibility,
+        selected.fieldMatching,
+      ]).filter(Boolean),
+    ),
+  )
+  const primaryModel = uniqueModels[0] ?? selected.resumeParsing
+
   try {
     const res = await fetch(`${OLLAMA_URL}/`, { method: 'GET' })
     if (!res.ok) {
       return {
         reachable: false,
-        model: OLLAMA_MODEL,
+        model: primaryModel,
         url: OLLAMA_URL,
         detail: `Ollama answered HTTP ${res.status} — is it running?`,
       }
@@ -80,30 +78,44 @@ export async function checkLocalAI(): Promise<LocalAIStatus> {
     if (!/ollama is running/i.test(text)) {
       return {
         reachable: false,
-        model: OLLAMA_MODEL,
+        model: primaryModel,
         url: OLLAMA_URL,
         detail: `Unexpected answer from ${OLLAMA_URL} — is this Ollama?`,
       }
     }
-    // The server is up; is the model pulled?
-    const show = await fetch(`${OLLAMA_URL}/api/show`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: OLLAMA_MODEL }),
-    })
-    if (!show.ok) {
+
+    const checks = await Promise.all(
+      uniqueModels.map(async (m) => [m, await isModelPulled(m)] as const),
+    )
+    const modelsStatus: Record<string, boolean> = {}
+    const missingModels: string[] = []
+    for (const [m, ok] of checks) {
+      modelsStatus[m] = ok
+      if (!ok) missingModels.push(m)
+    }
+
+    if (missingModels.length > 0) {
       return {
         reachable: false,
-        model: OLLAMA_MODEL,
+        model: primaryModel,
         url: OLLAMA_URL,
-        detail: `Model "${OLLAMA_MODEL}" is not pulled yet — run: ollama pull ${OLLAMA_MODEL}`,
+        modelsStatus,
+        missingModels,
+        detail: `Model(s) not pulled yet: ${missingModels.join(', ')} — run: ollama pull ${missingModels[0]}`,
       }
     }
-    return { reachable: true, model: OLLAMA_MODEL, url: OLLAMA_URL }
+
+    return {
+      reachable: true,
+      model: primaryModel,
+      url: OLLAMA_URL,
+      modelsStatus,
+      missingModels: [],
+    }
   } catch {
     return {
       reachable: false,
-      model: OLLAMA_MODEL,
+      model: primaryModel,
       url: OLLAMA_URL,
       detail:
         `Ollama is not reachable at ${OLLAMA_URL}. ` +
@@ -115,11 +127,14 @@ export async function checkLocalAI(): Promise<LocalAIStatus> {
 
 export interface ChatOptions {
   model?: string
+  messages?: Array<{ role: string; content: string }> | null
+  options?: Record<string, unknown> | null
+  think?: boolean | null
+  format?: string | null
   timeoutMs?: number
 }
 
-/** One POST /api/chat round-trip. Returns the raw message content
- *  (a JSON string for our prompts — `format: "json"` forces that). */
+/** One POST /api/chat round-trip. Returns the raw message content. */
 export async function ollamaChat(
   prompt: string,
   opts: ChatOptions = {},
@@ -130,16 +145,25 @@ export async function ollamaChat(
     opts.timeoutMs ?? CHAT_TIMEOUT_MS,
   )
   try {
+    const selected = getSelectedModels()
+    const body: Record<string, unknown> = {
+      model: opts.model ?? selected.resumeParsing,
+      messages:
+        opts.messages && opts.messages.length > 0
+          ? opts.messages
+          : [{ role: 'user', content: prompt }],
+      stream: false,
+      format: opts.format ?? 'json',
+      options: opts.options ?? { temperature: 0, num_ctx: 8192 },
+    }
+    if (opts.think !== undefined && opts.think !== null) {
+      body.think = opts.think
+    }
+
     const res = await fetch(`${OLLAMA_URL}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: opts.model ?? OLLAMA_MODEL,
-        messages: [{ role: 'user', content: prompt }],
-        stream: false,
-        format: 'json',
-        options: { temperature: 0, num_ctx: 16384 },
-      }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     })
     if (!res.ok) {
@@ -163,45 +187,124 @@ export async function ollamaChat(
   }
 }
 
-/** AI bridge relay: run the backend's parked prompt on the local
- *  Ollama and return the RAW reply text. The backend parses it.
- *
- *  The model is ALWAYS the locally validated one (VITE_OLLAMA_MODEL —
- *  the same model the header chip probes): the chip is the early
- *  diagnosis for exactly this call. Using the backend's task.model
- *  instead silently broke every task whenever the two names diverged
- *  (chip said "ready", /api/chat answered 404 "model not found"). */
+/** AI bridge relay: run the backend's parked task on the user's local
+ *  Ollama using the task's model, messages, options, and think mode. */
 export async function runBridgeTask(task: AIBridgeTask): Promise<string> {
-  return ollamaChat(task.prompt)
+  const selected = getSelectedModels()
+  const fallbackModel =
+    task.kind === 'eligibility'
+      ? selected.eligibility
+      : task.kind === 'field_match'
+        ? selected.fieldMatching
+        : selected.resumeParsing
+
+  return ollamaChat(task.prompt, {
+    model: task.model || fallbackModel,
+    messages: task.messages ?? undefined,
+    options: task.options ?? undefined,
+    think: task.think ?? undefined,
+    format: task.format ?? 'json',
+  })
 }
 
 // -----------------------------------------------------------------
-// Resume parsing (browser-side)
+// Resume parsing (browser-side — exact ModelEvaluation prompts/configs)
 // -----------------------------------------------------------------
 
-const PARSE_RESUME_PROMPT = `You are a resume parser. Convert the resume text below into
-exactly this JSON shape (omit keys you have no data for; use "" or []
-for unknown values — never invent facts):
-
+const QWEN_RESUME_SYSTEM_PROMPT = `You are a fast, accurate resume parsing engine. Read EVERY page from top to bottom (all sidebars, tables, headers, footers, and last page) and return ONLY a valid JSON object matching this exact schema:
 {
-  "personal_information": {
-    "full_name": "", "email": "", "phone": "", "phone_number": "",
-    "location": "", "linkedin": "", "github": "", "portfolio": ""
-  },
-  "summary": "",
-  "skills": ["..."],
-  "education": [{"degree": "", "institution": "", "year": "", "grade": ""}],
-  "experience": [{"role": "", "company": "", "duration": "", "description": ""}],
-  "projects": [{"name": "", "description": "", "technologies": [""]}],
-  "certifications": [{"name": "", "issuer": "", "year": ""}]
+  "full_name": string or null,
+  "email": string or null,
+  "phone": string or null,
+  "location": string or null,
+  "linkedin": string or null,
+  "github_or_portfolio": string or null,
+  "summary": string or null,
+  "skills": [string],
+  "experience": [
+    {
+      "role": string or null,
+      "company": string or null,
+      "location": string or null,
+      "start_date": string or null,
+      "end_date": string or null,
+      "highlights": [string]
+    }
+  ],
+  "education": [
+    {
+      "degree": string or null,
+      "institution": string or null,
+      "year_or_period": string or null,
+      "grade": string or null
+    }
+  ],
+  "certifications": [string],
+  "projects": [string],
+  "languages": [string]
 }
 
-Resume text:
-`
+Critical Rules:
+- full_name: Complete name verbatim (keep accents like é, ü, ç; prefer English/Latin script if bilingual).
+- email: Return ONLY the bare email token with NO spaces or leading icon letters (example: "E  alex@site.com" -> "alex@site.com"; "Email: alex@site.com" -> "alex@site.com"). Keep every dot (.).
+- summary: Clean paragraph text only (do NOT include heading words like "MANIFESTO" or "SUMMARY").
+- experience: Extract EVERY job/appointment starting from the VERY FIRST/NEWEST role under Work/Experience/Career Timeline/Chronology/Academic Appointments (never skip the first role or confuse KPI cards with a job). Keep \`role\` separate from \`company\`; keep full lab+university affiliation for academic roles. Split \`start_date\` and \`end_date\`; ongoing = "Present" (or verbatim "Présent").
+- skills: Extract EVERY specific tool, language, framework, database, cloud, platform, tag, and standard from ALL pages (do NOT stop at page 1 or Research Interests — read all the way to the last-page "Computing Stack" / "Technical Skills"). Split comma, newline, AND "//"-separated lists into atomic items (example: "OFFENSIVE: ToolA // ToolB" -> ["ToolA", "ToolB"]).
+- education: Numeric/academic \`grade\` only (else null; no thesis/advisor text).
+- languages: ONLY explicitly listed human/spoken languages (not programming languages); [] if none listed.
+- Never fabricate. Use null for missing strings and [] for missing arrays. Output pure JSON only.`
 
-/** The model must answer with JSON; tolerate markdown fences. */
+const LLAMA_RESUME_SYSTEM_PROMPT = `You are an accurate resume parsing engine.
+Extract information strictly from the provided resume text and return ONLY a valid JSON object matching this exact schema:
+{
+  "full_name": string or null,
+  "email": string or null,
+  "phone": string or null,
+  "location": string or null,
+  "linkedin": string or null,
+  "github_or_portfolio": string or null,
+  "summary": string or null,
+  "skills": [string],
+  "experience": [
+    {
+      "role": string or null,
+      "company": string or null,
+      "location": string or null,
+      "start_date": string or null,
+      "end_date": string or null,
+      "highlights": [string]
+    }
+  ],
+  "education": [
+    {
+      "degree": string or null,
+      "institution": string or null,
+      "year_or_period": string or null,
+      "grade": string or null
+    }
+  ],
+  "certifications": [string],
+  "projects": [string],
+  "languages": [string]
+}
+
+Rules:
+- Copy names, emails, phones, accented/Unicode characters, companies, dates, and degrees verbatim from the text.
+- Do NOT invent, guess, or fabricate any field that is missing in the resume text. Use null for missing strings and [] for missing lists.
+- Ignore watermarks, page numbers, and confidentiality banners.
+- Return pure JSON only (no markdown fences, no commentary).`
+
 function parseJsonBlock(content: string): Record<string, unknown> {
-  const match = /\{[\s\S]*\}/.exec(content)
+  const trimmed = content.trim()
+  try {
+    const direct = JSON.parse(trimmed) as unknown
+    if (typeof direct === 'object' && direct !== null && !Array.isArray(direct)) {
+      return direct as Record<string, unknown>
+    }
+  } catch {
+    // fall through to fence/brace extraction
+  }
+  const match = /\{[\s\S]*\}/.exec(trimmed)
   if (!match) throw new Error('The model did not return a JSON object.')
   return JSON.parse(match[0]) as Record<string, unknown>
 }
@@ -218,36 +321,91 @@ function listOfDicts(value: unknown): Record<string, unknown>[] {
   )
 }
 
-/** Force the parsed object into the resume.json shape (mirrors the
- *  backend's _shape — defensive against small-model quirks). */
+/** Force either ModelEvaluation's flat schema OR intern_assist's nested
+ *  schema into the canonical resume.json shape. */
 export function shapeResume(result: Record<string, unknown>): Record<string, unknown> {
   const personalRaw = listOfDicts(result.personal_information)[0] ?? {}
   const skillsRaw = Array.isArray(result.skills) ? result.skills : []
+
+  const githubOrPortfolio = str(result.github_or_portfolio)
   const personal = {
-    full_name: str(personalRaw.full_name) || str(personalRaw.name),
-    email: str(personalRaw.email),
-    phone: str(personalRaw.phone) || str(personalRaw.phone_number),
-    location: str(personalRaw.location),
-    linkedin: str(personalRaw.linkedin),
-    github: str(personalRaw.github),
-    portfolio: str(personalRaw.portfolio),
+    full_name: str(personalRaw.full_name) || str(personalRaw.name) || str(result.full_name),
+    email: str(personalRaw.email) || str(result.email),
+    phone:
+      str(personalRaw.phone) ||
+      str(personalRaw.phone_number) ||
+      str(result.phone),
+    location: str(personalRaw.location) || str(result.location),
+    linkedin: str(personalRaw.linkedin) || str(result.linkedin),
+    github:
+      str(personalRaw.github) ||
+      (githubOrPortfolio.toLowerCase().includes('github') ? githubOrPortfolio : ''),
+    portfolio:
+      str(personalRaw.portfolio) ||
+      (!githubOrPortfolio.toLowerCase().includes('github') ? githubOrPortfolio : ''),
   }
-  const shaped = {
+
+  const experience = listOfDicts(result.experience).map((e) => {
+    const start = str(e.start_date)
+    const end = str(e.end_date)
+    const duration = str(e.duration) || [start, end].filter(Boolean).join(' - ')
+    const highlights = Array.isArray(e.highlights)
+      ? e.highlights.filter((h): h is string => typeof h === 'string' && h.trim() !== '').join(' ')
+      : ''
+    return {
+      role: str(e.role),
+      company: str(e.company),
+      duration,
+      description: str(e.description) || highlights,
+    }
+  })
+
+  const education = listOfDicts(result.education).map((e) => ({
+    degree: str(e.degree),
+    institution: str(e.institution),
+    year: str(e.year) || str(e.year_or_period),
+    grade: str(e.grade),
+  }))
+
+  const projectsRaw = Array.isArray(result.projects) ? result.projects : []
+  const projects = projectsRaw
+    .map((p) => {
+      if (typeof p === 'string' && p.trim()) {
+        return { name: p.trim(), description: '', technologies: [] }
+      }
+      if (typeof p === 'object' && p !== null && !Array.isArray(p)) {
+        return p as Record<string, unknown>
+      }
+      return null
+    })
+    .filter((p): p is Record<string, unknown> => p !== null)
+
+  const certsRaw = Array.isArray(result.certifications) ? result.certifications : []
+  const certifications = certsRaw
+    .map((c) => {
+      if (typeof c === 'string' && c.trim()) {
+        return { name: c.trim(), issuer: '', year: '' }
+      }
+      if (typeof c === 'object' && c !== null && !Array.isArray(c)) {
+        return c as Record<string, unknown>
+      }
+      return null
+    })
+    .filter((c): c is Record<string, unknown> => c !== null)
+
+  return {
     personal_information: personal,
     summary: str(result.summary),
     skills: skillsRaw
       .filter((s): s is string => typeof s === 'string' && s.trim() !== '')
       .map((s) => s.trim()),
-    education: listOfDicts(result.education),
-    experience: listOfDicts(result.experience),
-    projects: listOfDicts(result.projects),
-    certifications: listOfDicts(result.certifications),
+    education,
+    experience,
+    projects,
+    certifications,
   }
-  return shaped
 }
 
-/** Did the model produce anything usable? (name, skill, experience,
- *  education — same sanity check the backend applies before storing.) */
 function looksParsed(resume: Record<string, unknown>): boolean {
   const personal = resume.personal_information as Record<string, unknown>
   return Boolean(
@@ -260,13 +418,11 @@ function looksParsed(resume: Record<string, unknown>): boolean {
 
 export interface LocalParseResult {
   resume: Record<string, unknown>
-  /** Present when the local model failed — the caller shows it and
-   *  the backend keeps parse_status="pending" for a retry. */
   error?: string
 }
 
-/** Turn the raw resume text (from GET /me/resume/extracted) into the
- *  structured resume JSON, using the USER'S OWN Ollama. */
+/** Turn the raw resume text into structured resume JSON using the user's
+ *  selected Resume Parsing model and its exact ModelEvaluation config. */
 export async function parseResumeText(
   rawText: string,
   opts: ChatOptions = {},
@@ -275,7 +431,49 @@ export async function parseResumeText(
     return { resume: {}, error: 'No resume text to parse.' }
   }
   try {
-    const content = await ollamaChat(PARSE_RESUME_PROMPT + rawText, opts)
+    const model = opts.model ?? getSelectedModels().resumeParsing
+    const normalized = model.trim().toLowerCase()
+
+    let messages: Array<{ role: string; content: string }>
+    let options: Record<string, unknown>
+    let think: boolean | undefined
+
+    if (normalized.startsWith('qwen3.5:2b')) {
+      // Exact ModelEvaluation Test 3 config
+      messages = [
+        { role: 'system', content: QWEN_RESUME_SYSTEM_PROMPT },
+        {
+          role: 'user',
+          content:
+            "Parse EVERY page of this resume into JSON. Ensure bare email (no 'E ' prefix), " +
+            'ALL jobs starting from the first/newest role, and ALL skills including last-page Computing Stack ' +
+            "and '//'-separated toolkit items:\n\n" +
+            rawText,
+        },
+      ]
+      options = { temperature: 0.0, num_ctx: 4096, num_predict: 1600 }
+      think = false
+    } else {
+      // Exact ModelEvaluation Test 1 config (llama3.2:1b-instruct-q4_K_M & custom)
+      messages = [
+        { role: 'system', content: LLAMA_RESUME_SYSTEM_PROMPT },
+        {
+          role: 'user',
+          content: `Parse this resume into the requested JSON schema:\n\n${rawText}`,
+        },
+      ]
+      options = { temperature: 0.0, num_ctx: 8192 }
+      think = undefined
+    }
+
+    const content = await ollamaChat(rawText, {
+      ...opts,
+      model,
+      messages,
+      options,
+      think,
+      format: 'json',
+    })
     const result = parseJsonBlock(content)
     const shaped = shapeResume(result)
     if (!looksParsed(shaped)) {

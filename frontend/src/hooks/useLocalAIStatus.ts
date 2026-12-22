@@ -13,6 +13,7 @@
 
 import { useEffect, useState } from 'react'
 import { checkLocalAI, type LocalAIStatus } from '../lib/localAI'
+import { MODELS_CHANGED_EVENT } from '../lib/modelConfig'
 
 const POLL_INTERVAL_MS = 15000
 
@@ -32,11 +33,16 @@ export function useLocalAIStatus(): LocalAIStatus | null {
     const onVisible = () => {
       if (document.visibilityState === 'visible') void poll()
     }
+    const onModelsChanged = () => {
+      void poll()
+    }
     document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener(MODELS_CHANGED_EVENT, onModelsChanged)
     return () => {
       stopped = true
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener(MODELS_CHANGED_EVENT, onModelsChanged)
     }
   }, [])
 

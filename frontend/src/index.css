@@ -1358,3 +1358,103 @@ body {
   color: #9db9ff;
   border-color: rgba(79, 124, 255, 0.55);
 }
+
+/* ---------- Models tab & ModelEvaluation benchmark tables ---------- */
+
+.model-status-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.7rem;
+  margin-top: 0.65rem;
+}
+
+.model-task-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.model-active-badge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.85rem;
+}
+
+.eval-table-title {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  margin-bottom: 0.35rem;
+}
+
+.eval-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-inset);
+}
+
+.eval-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.eval-table th,
+.eval-table td {
+  padding: 0.55rem 0.75rem;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+.eval-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.eval-table th {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+
+.eval-table tbody tr {
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.eval-table tbody tr:hover {
+  background: rgba(79, 124, 255, 0.08);
+}
+
+.eval-row-selected {
+  background: rgba(79, 124, 255, 0.14);
+}
+
+.eval-num {
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+.custom-model-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+
+.custom-model-row .start-input {
+  flex: 1 1 200px;
+}
+
+.eval-note {
+  font-size: 0.82rem;
+  margin: 0 0.25rem;
+}

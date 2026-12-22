@@ -9,7 +9,6 @@ where automation must stop:
     "awaiting_manual_action" until POST /applications/{id}/resume
 """
 
-from app.core.config import OLLAMA_MODEL
 from app.automation.application.app_scraper import app_scrap
 from app.automation.application.app_parser import app_parse
 from app.automation.application.rule_mapper import rule_map
@@ -23,7 +22,7 @@ from app.automation.application.app_utility import (
 )
 
 
-def run_application_flow(page, resume_data, candidate_profile, logger,
+def run_application_flow(page, candidate_profile, logger,
                          resume_path=None, max_pages=15,
                          interact_cb=None, model=None, context=None,
                          listing_page=None, session_id=None):
@@ -38,9 +37,8 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
         else:
             input(message)
 
-    # Model for the AI field mapper (None = configured default). Passed
-    # through from app.config so .env can change it in one place.
-    ai_model = model or OLLAMA_MODEL
+    # Model for the AI field mapper (None = default qwen3.5:2b-q4_K_M).
+    ai_model = model or "qwen3.5:2b-q4_K_M"
 
     # The ORIGINAL job-listing page — the form NEVER lives here once it
     # has moved to its own tab. When the caller (the runner, which just
@@ -169,7 +167,6 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
             # 2. Field matching — rule_map first, AI mapper for the rest.
             rule_output, remaining_parsed_output = rule_map(
                 parsed_output["fields"],
-                resume_data,
                 candidate_profile
             )
 
@@ -182,7 +179,6 @@ def run_application_flow(page, resume_data, candidate_profile, logger,
                 # app/services/ai_broker.py.
                 ai_output = ai_map(
                     remaining_parsed_output,
-                    resume_data,
                     candidate_profile,
                     model=ai_model,
                     session_id=session_id

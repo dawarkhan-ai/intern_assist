@@ -63,29 +63,11 @@ class ResumeFileOut(BaseModel):
     uploaded_at: datetime
 
 
-class ExtractedResumeOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    resume: dict
-    extracted_at: datetime
-    # NEW — automatic parse info (raw PDF text + outcome)
+class ResumeTextOut(BaseModel):
+    """GET /me/resume/text — raw text extracted on the fly from the
+    current PDF so the browser can parse it and auto-fill the profile."""
     raw_text: str = ""
-    parse_status: str = "manual"  # manual | parsed | failed
-    parse_error: str | None = None
-
-
-class ExtractedResumeIn(BaseModel):
-    """PUT /me/resume/extracted — the structured resume JSON
-    (the resume.json equivalent) used by eligibility + filler."""
-    resume: dict
-
-
-class ParsedResumeIn(BaseModel):
-    """POST /me/resume/parse — the structured resume the user's BROWSER
-    parsed with their own local Ollama (the local AI no longer runs on
-    the backend). Optional on the endpoint: without a body the backend
-    falls back to its own server-side parse (native deployments)."""
-    resume: dict
+    error: str | None = None
 
 
 # ---------------------------------------------------------------

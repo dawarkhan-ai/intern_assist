@@ -18,11 +18,8 @@ API:
     GET  /me/resume                     stored resume PDF metadata
     POST /me/resume                     upload resume PDF (stored BYTEA)
     GET  /me/resume/pdf                 download the current resume PDF
+    GET  /me/resume/text                extract raw PDF text for auto-fill
     DELETE /me/resume/current           delete the current resume PDF
-    GET  /me/resume/extracted           structured resume data
-    PUT  /me/resume/extracted           store/replace extracted resume
-    POST /me/resume/parse               store the browser-parsed resume
-                                        (no body = legacy backend parse)
     GET  /me/evaluations                AI eligibility evaluations (own)
     GET  /me/applications               application history (own)
     GET  /me/applications/{sid}         one history entry (own)
@@ -62,12 +59,9 @@ from app.core.config import (
     HOST,
     MANUAL_PAUSE_TIMEOUT_SECONDS,
     MAX_APPLICATION_PAGES,
-    OLLAMA_MODEL,
     PORT,
 )
 from app.core.logging_utils import get_logger, setup_logging
-# Shared Ollama status (cached probe) for the health endpoint.
-from app.core import ollama_status
 from app.core.security import get_current_user
 from app.db import engine as database
 from app.db import repository as db_service
@@ -100,8 +94,8 @@ async def lifespan(_app: FastAPI):
     init_db()
     _fail_interrupted_runs()
     logger.info(
-        "%s ready — %s:%s | model=%s | headless=%s | db=connected",
-        APP_NAME, HOST, PORT, OLLAMA_MODEL, HEADLESS_BROWSER,
+        "%s ready — %s:%s | ai=browser-bridge | headless=%s | db=connected",
+        APP_NAME, HOST, PORT, HEADLESS_BROWSER,
     )
     yield
 
@@ -162,6 +156,8 @@ app.include_router(browser_router.router)
 # ---------------------------------------------------------------
 class ApplicationCreate(BaseModel):
     url: str
+    eligibility_model: str | None = None
+    field_matching_model: str | None = None
 
     @field_validator("url")
     @classmethod
@@ -176,6 +172,8 @@ class ApplicationBatchCreate(BaseModel):
     """POST /applications/batch: queue up to 10 job URLs; they are
     processed strictly one after another."""
     urls: list[str] = Field(..., min_length=1, max_length=10)
+    eligibility_model: str | None = None
+    field_matching_model: str | None = None
 
     @field_validator("urls")
     @classmethod
@@ -206,10 +204,17 @@ class AIBridgeAnswer(BaseModel):
 # Background worker (one thread per application run)
 # ---------------------------------------------------------------
 def _run_in_background(url: str, session_id: str,
-                       user_id: str) -> None:
+                       user_id: str,
+                       eligibility_model: str | None = None,
+                       field_matching_model: str | None = None) -> None:
     try:
-        summary = run_job_application(url, session_id=session_id,
-                                      user_id=user_id)
+        summary = run_job_application(
+            url,
+            session_id=session_id,
+            user_id=user_id,
+            eligibility_model=eligibility_model,
+            field_matching_model=field_matching_model,
+        )
         logger.info("Session %s finished: %s", session_id, summary)
     except ApplicationCancelled as exc:
         logger.info("Session %s stopped: %s", session_id, exc)
@@ -232,7 +237,7 @@ def _run_in_background(url: str, session_id: str,
 # browsers, displays and data are fully independent.
 # ---------------------------------------------------------------
 
-_run_queue: "queue.Queue[tuple[str, str, str]]" = queue.Queue()
+_run_queue: "queue.Queue[tuple[str, str, str, str | None, str | None]]" = queue.Queue()
 _queue_worker_started = False
 _queue_worker_lock = threading.Lock()
 
@@ -261,7 +266,7 @@ def _wait_until_run_idle(session_id: str) -> None:
 
 def _queue_worker() -> None:
     while True:
-        session_id, url, user_id = _run_queue.get()
+        session_id, url, user_id, elig_model, fm_model = _run_queue.get()
         try:
             try:
                 current = store.get_session(session_id)
@@ -279,7 +284,7 @@ def _queue_worker() -> None:
             # only starts then (one active automation at a time).
             thread = threading.Thread(
                 target=_run_in_background,
-                args=(url, session_id, user_id),
+                args=(url, session_id, user_id, elig_model, fm_model),
                 daemon=True,
                 name=f"application-{session_id}",
             )
@@ -304,27 +309,10 @@ def _ensure_queue_worker() -> None:
 # ---------------------------------------------------------------
 @app.get("/health")
 def health():
-    # NOTE (local AI placement): the model now runs on the USER'S
-    # machine and the BROWSER does the inference (frontend/
-    # src/lib/localAI.ts probes Ollama DIRECTLY for the header chip).
-    # The ollama fields below describe the BACKEND-SIDE fallback
-    # client only (native same-machine deployments).
-    ollama_ok = ollama_status.is_available()
-    ollama_status_value = (
-        "reachable" if ollama_ok
-        else f"unavailable ({ollama_status.last_error_detail()})"
-    )
     return {
         "status": "ok",
         "app": APP_NAME,
         "ai_inference": "browser (user's local Ollama via the AI bridge)",
-        "ollama_model": OLLAMA_MODEL,
-        "ollama": ollama_status_value,
-        # Which host the auto-detect actually picked (blank
-        # OLLAMA_HOST in .env no longer means "127.0.0.1 blindly": the
-        # health endpoint shows the resolved host, so a Docker/WSL2
-        # deployment can be diagnosed in one glance).
-        "ollama_host": ollama_status.describe_host(),
         "headless_browser": HEADLESS_BROWSER,
         "max_application_pages": MAX_APPLICATION_PAGES,
         "manual_pause_timeout_seconds": MANUAL_PAUSE_TIMEOUT_SECONDS,
@@ -344,7 +332,13 @@ def create_application(payload: ApplicationCreate,
     session = store.create_session(str(payload.url).strip(), user_id=user_id)
     thread = threading.Thread(
         target=_run_in_background,
-        args=(session["url"], session["id"], user_id),
+        args=(
+            session["url"],
+            session["id"],
+            user_id,
+            payload.eligibility_model,
+            payload.field_matching_model,
+        ),
         daemon=True,
         name=f"application-{session['id']}",
     )
@@ -365,7 +359,13 @@ def create_application_batch(payload: ApplicationBatchCreate,
     for url in payload.urls:
         session = store.create_session(url, user_id=user_id, status=QUEUED)
         sessions.append(session)
-        _run_queue.put((session["id"], session["url"], user_id))
+        _run_queue.put((
+            session["id"],
+            session["url"],
+            user_id,
+            payload.eligibility_model,
+            payload.field_matching_model,
+        ))
     _ensure_queue_worker()
     logger.info("Queued %d session(s) for user %s", len(sessions), user_id)
     return {"sessions": sessions, "queued": len(sessions)}
@@ -450,8 +450,7 @@ def cancel_application(session_id: str,
 #     3. posts  POST /applications/{id}/ai/answer  → answer back
 #
 # and the run thread resumes with the answer. On timeout the run
-# falls back to the backend-side Ollama client (native setups) or
-# skips the AI step — exactly the old "model unavailable" behaviour.
+# skips the AI step — a run never hangs on the bridge.
 # ---------------------------------------------------------------
 @app.get("/applications/{session_id}/ai/next")
 def next_ai_task(session_id: str,

@@ -2,13 +2,10 @@ import json
 import app.automation.application.app_utility as app_ut
 
 
-def rule_map(fields, resume, candidate_profile):
+def rule_map(fields, candidate_profile):
 
     if isinstance(fields, str):
         fields = json.loads(fields)
-
-    if isinstance(resume, str):
-        resume = json.loads(resume)
 
     if isinstance(candidate_profile, str):
         candidate_profile = json.loads(candidate_profile)
@@ -17,28 +14,17 @@ def rule_map(fields, resume, candidate_profile):
         raise TypeError("fields must be a list")
 
     candidate_data = app_ut.flatten_data(candidate_profile)
-    resume_data_flat = app_ut.flatten_data(resume)
 
     # ==========================================
     # SYNTHESIZE FULL NAME
     # ==========================================
 
-    first_name = (
-        app_ut.get_source_value(
-            candidate_data, app_ut.FIELD_ALIASES["first_name"]
-        )
-        or app_ut.get_source_value(
-            resume_data_flat, app_ut.FIELD_ALIASES["first_name"]
-        )
+    first_name = app_ut.get_source_value(
+        candidate_data, app_ut.FIELD_ALIASES["first_name"]
     )
 
-    last_name = (
-        app_ut.get_source_value(
-            candidate_data, app_ut.FIELD_ALIASES["last_name"]
-        )
-        or app_ut.get_source_value(
-            resume_data_flat, app_ut.FIELD_ALIASES["last_name"]
-        )
+    last_name = app_ut.get_source_value(
+        candidate_data, app_ut.FIELD_ALIASES["last_name"]
     )
 
     if first_name and last_name:
@@ -50,11 +36,6 @@ def rule_map(fields, resume, candidate_profile):
         ) is None:
             candidate_data["full_name"] = full_name
 
-        if app_ut.get_source_value(
-            resume_data_flat, app_ut.FIELD_ALIASES["name"]
-        ) is None:
-            resume_data_flat["full_name"] = full_name
-
     # REVERSE SYNTHESIS — the profile stores full_name (the frontend
     # form's exact shape) but most application pages ask First name /
     # Last name separately. Without the split those fields stayed
@@ -63,43 +44,28 @@ def rule_map(fields, resume, candidate_profile):
 
         full_name = app_ut.get_source_value(
             candidate_data, app_ut.FIELD_ALIASES["name"]
-        ) or app_ut.get_source_value(
-            resume_data_flat, app_ut.FIELD_ALIASES["name"]
         )
 
         if full_name:
 
             syn_first, syn_last = app_ut.split_full_name(full_name)
 
-            for target in (candidate_data, resume_data_flat):
+            if syn_first and not app_ut.get_source_value(
+                candidate_data, app_ut.FIELD_ALIASES["first_name"]
+            ):
+                candidate_data["first_name"] = syn_first
 
-                if syn_first and not app_ut.get_source_value(
-                    target, app_ut.FIELD_ALIASES["first_name"]
-                ):
-                    target["first_name"] = syn_first
-
-                if syn_last and not app_ut.get_source_value(
-                    target, app_ut.FIELD_ALIASES["last_name"]
-                ):
-                    target["last_name"] = syn_last
+            if syn_last and not app_ut.get_source_value(
+                candidate_data, app_ut.FIELD_ALIASES["last_name"]
+            ):
+                candidate_data["last_name"] = syn_last
 
     # ==========================================
     # SYNTHESIZE ADDRESS PARTS FROM LOCATION
     # ==========================================
 
-    # Most profiles store only a free-text location ("Mumbai,
-    # Maharashtra 400001"), but application forms ask for City / State /
-    # Pin code / Address line 1 separately. Split the location into
-    # parts and expose each as its own source key (explicit profile
-    # values always win — the synthesized parts only fill gaps).
-
-    location_value = (
-        app_ut.get_source_value(
-            candidate_data, app_ut.FIELD_ALIASES["location"]
-        )
-        or app_ut.get_source_value(
-            resume_data_flat, app_ut.FIELD_ALIASES["location"]
-        )
+    location_value = app_ut.get_source_value(
+        candidate_data, app_ut.FIELD_ALIASES["location"]
     )
 
     if location_value:
@@ -113,62 +79,54 @@ def rule_map(fields, resume, candidate_profile):
             if not part_value:
                 continue
 
-            for target in (candidate_data, resume_data_flat):
-
-                if app_ut.get_source_value(
-                    target, app_ut.FIELD_ALIASES[part_key]
-                ) is None:
-                    target[part_key] = part_value
+            if app_ut.get_source_value(
+                candidate_data, app_ut.FIELD_ALIASES[part_key]
+            ) is None:
+                candidate_data[part_key] = part_value
 
     # "Address" (full street address) fields: prefer an explicit
     # address_line1, else the whole location string.
-    for target in (candidate_data, resume_data_flat):
+    if app_ut.get_source_value(
+        candidate_data, app_ut.FIELD_ALIASES["address"]
+    ) is None:
 
-        if app_ut.get_source_value(
-            target, app_ut.FIELD_ALIASES["address"]
-        ) is None:
+        line1 = app_ut.get_source_value(
+            candidate_data, app_ut.FIELD_ALIASES["address_line1"]
+        )
 
-            line1 = app_ut.get_source_value(
-                target, app_ut.FIELD_ALIASES["address_line1"]
-            )
-
-            if line1:
-                target["address"] = line1
-            elif location_value:
-                target["address"] = location_value
+        if line1:
+            candidate_data["address"] = line1
+        elif location_value:
+            candidate_data["address"] = location_value
 
     # Country selects on ADDRESS blocks may legitimately fall back to
     # the candidate's nationality when nothing better exists.
-    for target in (candidate_data, resume_data_flat):
+    if app_ut.get_source_value(
+        candidate_data, app_ut.FIELD_ALIASES["country"]
+    ) is None:
 
-        if app_ut.get_source_value(
-            target, app_ut.FIELD_ALIASES["country"]
-        ) is None:
+        nationality = app_ut.get_source_value(
+            candidate_data, app_ut.FIELD_ALIASES["nationality"]
+        )
 
-            nationality = app_ut.get_source_value(
-                target, app_ut.FIELD_ALIASES["nationality"]
-            )
-
-            if nationality:
-                target["country"] = nationality
+        if nationality:
+            candidate_data["country"] = nationality
 
     # State selects fall back to the city→state table for the big
     # Indian metros (the common "City, State" profile shape with a
     # one-token city still leaves State unmatched otherwise).
-    for target in (candidate_data, resume_data_flat):
+    if app_ut.get_source_value(
+        candidate_data, app_ut.FIELD_ALIASES["state"]
+    ) is None:
 
-        if app_ut.get_source_value(
-            target, app_ut.FIELD_ALIASES["state"]
-        ) is None:
+        city = app_ut.get_source_value(
+            candidate_data, app_ut.FIELD_ALIASES["city"]
+        )
 
-            city = app_ut.get_source_value(
-                target, app_ut.FIELD_ALIASES["city"]
-            )
+        state_for_city = app_ut.state_for_city(city)
 
-            state_for_city = app_ut.state_for_city(city)
-
-            if state_for_city:
-                target["state"] = state_for_city
+        if state_for_city:
+            candidate_data["state"] = state_for_city
 
     mapped_fields = []
     unmatched_fields = []
@@ -310,10 +268,6 @@ def rule_map(fields, resume, candidate_profile):
                 if _v is not None:
                     _backed, _backed_source = _v, "candidate_profile"
                     break
-                _v = app_ut.get_source_value(resume_data_flat, _aliases)
-                if _v is not None:
-                    _backed, _backed_source = _v, "resume"
-                    break
 
             _textish = field_type in (
                 "input", "text", "number", "tel", "email", "url",
@@ -385,16 +339,6 @@ def rule_map(fields, resume, candidate_profile):
 
                 cc_source = "candidate_profile"
 
-                if phone_val is None:
-
-                    phone_val = app_ut.get_source_value(
-                        resume_data_flat,
-                        app_ut.FIELD_ALIASES["phone"]
-                    )
-
-                    if phone_val is not None:
-                        cc_source = "resume"
-
                 _cc, _number = app_ut.split_phone_parts(phone_val)
 
                 prefix_match = _cc  # e.g. "+91" — None when no code present
@@ -441,10 +385,6 @@ def rule_map(fields, resume, candidate_profile):
 
                     raw = lookup_value(candidate_data)
                     raw_source = "candidate_profile"
-
-                    if raw is None:
-                        raw = lookup_value(resume_data_flat)
-                        raw_source = "resume"
 
                 if (
                     options
@@ -526,11 +466,6 @@ def rule_map(fields, resume, candidate_profile):
 
                 value = lookup_value(candidate_data)
                 value_source = "candidate_profile"
-
-                if value is None:
-
-                    value = lookup_value(resume_data_flat)
-                    value_source = "resume"
 
                 if value is not None and (
                     field_type in app_ut._SELECT_TYPES

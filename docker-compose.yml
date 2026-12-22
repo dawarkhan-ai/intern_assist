@@ -27,23 +27,10 @@ services:
 
     environment:
       APP_HOST: 0.0.0.0
-      # CHANGED — LOCAL AI PLACEMENT: the model runs on the USER'S
-      # machine and the BROWSER does the inference (AI bridge). The
-      # backend-side Ollama client is only a fallback, so OLLAMA_HOST
-      # can stay blank in backend/.env — no "expose Ollama to the
-      # network" / gateway-IP gymnastics is required for the primary
-      # path anymore. See README section "Local AI — Ollama on the
-      # user's computer". To pin a fallback host anyway, set it in
-      # backend/.env (e.g. OLLAMA_HOST=http://192.168.1.10:11434).
+      # LOCAL AI PLACEMENT: Ollama models run ONLY on the user's
+      # computer and the browser does all AI inference via the AI bridge.
       REMOTE_BROWSER_CONTROL: "true"
       NOVNC_STATIC_DIR: /usr/share/novnc
-
-    # FALLBACK ONLY: keeps host.docker.internal resolvable for the
-    # backend-side Ollama client on engines without Docker Desktop.
-    # The PRIMARY inference path (the browser → user's own Ollama)
-    # never goes through Docker at all.
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
 
     shm_size: "2gb"
 

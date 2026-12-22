@@ -52,9 +52,7 @@ export interface RunResponse {
 export interface HealthResponse {
   status: string
   app: string
-  ollama_model: string
-  /** NEW — "reachable" | "unavailable (reason)" from the cached probe. */
-  ollama?: string
+  ai_inference?: string
   headless_browser: boolean
   max_application_pages: number
   manual_pause_timeout_seconds: number
@@ -93,16 +91,9 @@ export interface ResumeFileMeta {
   uploaded_at: string
 }
 
-export interface ExtractedResumeResponse {
-  resume: Record<string, unknown>
-  extracted_at: string | null
-  /** NEW — automatic parse info (from the uploaded PDF) */
-  raw_text?: string
-  /** "manual" | "parsed" | "failed" | "pending"
-   *  CHANGED — "pending" = the raw text is stored and the browser is
-   *  expected to parse it with the user's local Ollama. */
-  parse_status?: string
-  parse_error?: string | null
+export interface ResumeTextResponse {
+  raw_text: string
+  error: string | null
 }
 
 /** NEW — response of POST /applications/batch (URL queue). */
@@ -163,14 +154,18 @@ export interface BrowserStatusResponse {
  *  back (POST /applications/{id}/ai/answer). */
 export interface AIBridgeTask {
   id: string
-  /** "eligibility" | "field_match" — informational; the prompt is
-   *  self-contained and the reply is raw model output either way. */
+  /** "eligibility" | "field_match" */
   kind: string
   prompt: string
-  /** Model name the backend suggests (usually the backend's
-   *  OLLAMA_MODEL). The browser may substitute its own via
-   *  VITE_OLLAMA_MODEL. */
+  /** Model selected for this task. */
   model: string
+  /** Exact chat messages (system + user) built for the selected model. */
+  messages?: Array<{ role: string; content: string }> | null
+  /** Exact Ollama options (temperature, num_ctx, num_predict, repeat_penalty). */
+  options?: Record<string, unknown> | null
+  /** Think flag (e.g. false for qwen3.5:2b-q4_K_M). */
+  think?: boolean | null
+  format?: string | null
   created_at: number
 }
 

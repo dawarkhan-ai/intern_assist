@@ -4,10 +4,6 @@ Tables
 ------
 users                        accounts (JWT auth, bcrypt hash)
 resumes                      original resume PDFs stored as BYTEA
-resume_infos                 parsed resume: personal info + parse status
-resume_skills / _educations / _experiences / _projects /
-resume_certifications        parsed resume: structured sections
-resume_project_technologies  technologies per resume project (ordered)
 profile_infos                candidate profile: personal info fields
 profile_extras               candidate profile: free-form key/value rows
 profile_skills / _educations / _experiences / _projects /
@@ -83,9 +79,6 @@ class User(Base):
     resume_file_rows: Mapped[list["ResumeFile"]] = relationship(
         back_populates="user", cascade="all, delete-orphan",
     )
-    resume_info: Mapped["ResumeInfo | None"] = relationship(
-        back_populates="user", uselist=False, cascade="all, delete-orphan",
-    )
     profile_info: Mapped["ProfileInfo | None"] = relationship(
         back_populates="user", uselist=False, cascade="all, delete-orphan",
     )
@@ -126,138 +119,6 @@ class ResumeFile(Base):
                                                   nullable=False)
 
     user: Mapped[User] = relationship(back_populates="resume_file_rows")
-
-
-# ---------------------------------------------------------------
-# Parsed resume — structured rows (was: extracted_resumes.resume JSONB)
-# ---------------------------------------------------------------
-class ResumeInfo(Base):
-    """One parsed resume per user: personal information + the raw PDF
-    text and the outcome of the automatic parse."""
-
-    __tablename__ = "resume_infos"
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True,
-                                          default=_uuid)
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"),
-        unique=True, index=True, nullable=False,
-    )
-    resume_file_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("resumes.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    full_name: Mapped[str] = mapped_column(String(255), default="",
-                                           nullable=False)
-    email: Mapped[str] = mapped_column(String(255), default="", nullable=False)
-    phone: Mapped[str] = mapped_column(String(64), default="", nullable=False)
-    location: Mapped[str] = mapped_column(String(255), default="",
-                                          nullable=False)
-    linkedin: Mapped[str] = mapped_column(String(255), default="",
-                                          nullable=False)
-    github: Mapped[str] = mapped_column(String(255), default="",
-                                        nullable=False)
-    portfolio: Mapped[str] = mapped_column(String(255), default="",
-                                           nullable=False)
-    summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
-    # Raw text extracted from the PDF (AI-evaluation ready) and the
-    # outcome of the automatic parse.
-    raw_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
-    parse_status: Mapped[str] = mapped_column(String(20), default="manual",
-                                              nullable=False)
-    parse_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    extracted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
-                                                   default=_utcnow,
-                                                   onupdate=_utcnow,
-                                                   server_default="now()",
-                                                   nullable=False)
-
-    user: Mapped[User] = relationship(back_populates="resume_info")
-    # NOTE: the section rows (skills/education/…) are queried directly
-    # by user_id in app.db.repository — no ORM relationship needed here,
-    # which keeps the 1-user → N-section-rows mapping simple.
-
-
-class _ResumeSectionRow(Base):
-    """Abstract helper — NOT a table. Common columns of the resume
-    section rows (all keyed by user, ordered by ``position``)."""
-
-    __abstract__ = True
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True,
-                                          default=_uuid)
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"),
-        index=True, nullable=False,
-    )
-    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-
-
-class ResumeSkill(_ResumeSectionRow):
-    __tablename__ = "resume_skills"
-
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-
-
-class ResumeEducation(_ResumeSectionRow):
-    __tablename__ = "resume_educations"
-
-    degree: Mapped[str] = mapped_column(String(255), default="", nullable=False)
-    institution: Mapped[str] = mapped_column(String(255), default="",
-                                             nullable=False)
-    year: Mapped[str] = mapped_column(String(64), default="", nullable=False)
-    grade: Mapped[str] = mapped_column(String(64), default="", nullable=False)
-
-
-class ResumeExperience(_ResumeSectionRow):
-    __tablename__ = "resume_experiences"
-
-    role: Mapped[str] = mapped_column(String(255), default="", nullable=False)
-    company: Mapped[str] = mapped_column(String(255), default="",
-                                         nullable=False)
-    duration: Mapped[str] = mapped_column(String(64), default="",
-                                          nullable=False)
-    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
-
-
-class ResumeProject(_ResumeSectionRow):
-    __tablename__ = "resume_projects"
-
-    name: Mapped[str] = mapped_column(String(255), default="", nullable=False)
-    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
-    technologies: Mapped[list["ResumeProjectTechnology"]] = relationship(
-        back_populates="project", cascade="all, delete-orphan",
-        order_by="ResumeProjectTechnology.position",
-    )
-
-
-class ResumeProjectTechnology(Base):
-    """One technology per row, ordered — fully relational, no arrays."""
-
-    __tablename__ = "resume_project_technologies"
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True,
-                                          default=_uuid)
-    project_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("resume_projects.id", ondelete="CASCADE"),
-        index=True, nullable=False,
-    )
-    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-
-    project: Mapped[ResumeProject] = relationship(
-        back_populates="technologies")
-
-
-class ResumeCertification(_ResumeSectionRow):
-    __tablename__ = "resume_certifications"
-
-    name: Mapped[str] = mapped_column(String(255), default="", nullable=False)
-    issuer: Mapped[str] = mapped_column(String(255), default="",
-                                        nullable=False)
-    year: Mapped[str] = mapped_column(String(64), default="", nullable=False)
 
 
 # ---------------------------------------------------------------

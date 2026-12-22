@@ -195,26 +195,18 @@ def _get_float(name: str, default: float) -> float:
 
 
 # ---------------------------------------------------------------
-# Local AI model (Ollama)
+# Local AI (Ollama) — runs on the USER'S computer via the AI bridge
 # ---------------------------------------------------------------
-# CHANGED — the local AI now runs on the USER'S machine and the
-# BROWSER does the inference (frontend/src/lib/localAI.ts). The
-# backend-side Ollama client below is only the FALLBACK for a native
-# same-machine deployment; the primary path is the AI bridge
-# (app/services/ai_broker.py): the backend parks the prompt, the
-# frontend polls it, runs it on the user's Ollama and posts the answer
-# back. See the "AI bridge" section in the README.
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "phi4-mini:3.8b-q4_K_M")
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "")
-OLLAMA_TIMEOUT_SECONDS = _get_int("OLLAMA_TIMEOUT_SECONDS", 120)
+# All AI inference (resume parsing, eligibility checking, form field
+# matching) runs in the user's browser against their own local Ollama.
+# The backend never connects to Ollama directly.
 SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE = _get_bool(
     "SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE", True
 )
 
 # How long a run waits for the user's BROWSER to answer one AI bridge
 # request (browser poll + local inference on the user's machine). On
-# timeout the run falls back to the backend-side Ollama client (when
-# reachable) or skips the AI step — a run never hangs on the bridge.
+# timeout the run skips the AI step — a run never hangs on the bridge.
 AI_BRIDGE_TIMEOUT_SECONDS = _get_int("AI_BRIDGE_TIMEOUT_SECONDS", 90)
 
 # ---------------------------------------------------------------

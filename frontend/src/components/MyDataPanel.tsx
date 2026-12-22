@@ -33,13 +33,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
-const PARSE_LABELS: Record<string, { text: string; className: string }> = {
-  parsed: { text: 'Parsed ✓ — structured resume ready', className: 'parse-ok' },
-  failed: { text: 'Local AI parse failed', className: 'parse-failed' },
-  pending: { text: 'Raw text stored — press “Parse with local AI”', className: 'parse-manual' },
-  manual: { text: 'Not parsed yet (stored manually)', className: 'parse-manual' },
-}
-
 export default function MyDataPanel() {
   const { logout } = useAuth()
   const queryClient = useQueryClient()
@@ -48,7 +41,6 @@ export default function MyDataPanel() {
   const [profileDraft, setProfileDraft] = useState<CandidateProfile | null>(null)
   const [profileMsg, setProfileMsg] = useState<string | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
-  const [showParsedJson, setShowParsedJson] = useState(false)
 
   // When a session expires (or the DB is down) send the user back to login.
   function guardError(error: Error | null): string | null {
@@ -68,12 +60,6 @@ export default function MyDataPanel() {
   const resumesQuery = useQuery({
     queryKey: ['resumes'],
     queryFn: api.listResumes,
-  })
-
-  const extractedQuery = useQuery({
-    queryKey: ['extracted'],
-    queryFn: api.getExtractedResume,
-    retry: false,
   })
 
   const evaluationsQuery = useQuery({
@@ -101,19 +87,19 @@ export default function MyDataPanel() {
     onError: (error: Error) => setProfileMsg(guardError(error)),
   })
 
-  // CHANGED (local AI placement): the upload stores the PDF + raw
-  // text server-side, then THIS browser parses the text with the
-  // user's own Ollama and hands the structured result to the backend.
-  // A parse failure does NOT undo the upload — the banner below shows
-  // the reason and “Parse with local AI” retries.
+  // Upload stores the PDF in `resumes` (BYTEA), then extracts raw text
+  // on the fly and parses it in THIS browser with the user's selected
+  // local Ollama model to auto-fill the Candidate Profile form.
   const upload = useMutation({
     mutationFn: async (file: File) => {
       const meta = await api.uploadResume(file)
-      const extracted = await api.getExtractedResume()
-      if (extracted.parse_status === 'pending' && extracted.raw_text) {
-        const { resume, error } = await parseResumeText(extracted.raw_text)
+      const { raw_text, error: textErr } = await api.getResumeText()
+      if (textErr) throw new Error(textErr)
+      if (raw_text) {
+        const { resume, error } = await parseResumeText(raw_text)
         if (error) throw new Error(error)
-        await api.storeParsedResume(resume)
+        setProfileDraft(profileFromResume(resume, storedProfile))
+        setProfileMsg('Profile auto-filled from your PDF — review and press Save.')
       }
       return meta
     },
@@ -121,29 +107,24 @@ export default function MyDataPanel() {
     onError: (error: Error) => setUploadError(guardError(error)),
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: ['resumes'] })
-      void queryClient.invalidateQueries({ queryKey: ['extracted'] })
     },
   })
 
-  // "Re-parse" parses HERE with the user's local Ollama (the stored raw
-  // text → structured resume → POST /me/resume/parse).
+  // Auto-fill profile from the currently uploaded PDF using local Ollama.
   const reparse = useMutation({
     mutationFn: async () => {
-      const extracted = parsed ?? (await api.getExtractedResume())
-      const rawText = (extracted.raw_text ?? '').trim()
-      if (!rawText) {
-        throw new Error(
-          'No stored resume text to parse — upload the PDF first.',
-        )
+      const { raw_text, error: textErr } = await api.getResumeText()
+      if (textErr) throw new Error(textErr)
+      if (!raw_text.trim()) {
+        throw new Error('No text found in the uploaded PDF.')
       }
-      const { resume, error } = await parseResumeText(rawText)
+      const { resume, error } = await parseResumeText(raw_text)
       if (error) throw new Error(error)
-      return api.storeParsedResume(resume)
+      setProfileDraft(profileFromResume(resume, storedProfile))
+      setProfileMsg('Profile auto-filled from your PDF — review and press Save.')
+      return resume
     },
-    onSuccess: () => {
-      setUploadError(null)
-      void queryClient.invalidateQueries({ queryKey: ['extracted'] })
-    },
+    onSuccess: () => setUploadError(null),
     onError: (error: Error) => setUploadError(guardError(error)),
   })
 
@@ -151,7 +132,6 @@ export default function MyDataPanel() {
     mutationFn: api.deleteCurrentResume,
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['resumes'] })
-      void queryClient.invalidateQueries({ queryKey: ['extracted'] })
     },
     onError: (error: Error) => setUploadError(guardError(error)),
   })
@@ -163,16 +143,6 @@ export default function MyDataPanel() {
   }
 
   const currentResume = resumesQuery.data?.find((r) => r.is_current)
-  const parsed = extractedQuery.data
-  const parseInfo = PARSE_LABELS[parsed?.parse_status ?? 'manual'] ?? PARSE_LABELS.manual
-
-  const autoFillFromResume = () => {
-    if (!parsed?.resume) return
-    // Merge over the stored profile — empty parsed fields must not
-    // wipe values the user already saved (and the reusable answers).
-    setProfileDraft(profileFromResume(parsed.resume, storedProfile))
-    setProfileMsg('Form merged from your parsed resume — review and press Save.')
-  }
 
   const downloadPdf = async () => {
     setUploadError(null)
@@ -254,44 +224,11 @@ export default function MyDataPanel() {
             className="btn btn-ghost"
             onClick={() => reparse.mutate()}
             disabled={!currentResume || reparse.isPending || upload.isPending}
-            title="Parse the stored resume text with YOUR local Ollama"
+            title="Parse the uploaded PDF with YOUR local Ollama and auto-fill the profile form"
           >
-            {reparse.isPending ? 'Parsing with your local AI…' : 'Parse with local AI'}
+            {reparse.isPending ? 'Parsing with your local AI…' : 'Auto-fill profile (local AI)'}
           </button>
         </div>
-
-        {/* parse status */}
-        {parsed &&
-          ['parsed', 'failed', 'pending'].includes(
-            parsed.parse_status ?? '',
-          ) && (
-            <div className={`parse-banner ${parseInfo.className}`}>
-              <span>{parseInfo.text}</span>
-              {parsed.parse_status === 'failed' && parsed.parse_error && (
-                <span className="parse-error">{parsed.parse_error}</span>
-              )}
-              {parsed.parse_status === 'parsed' && (
-                <button type="button" className="link" onClick={autoFillFromResume}>
-                  Auto-fill the profile form from this resume
-                </button>
-              )}
-            </div>
-          )}
-
-        {parsed?.parse_status === 'parsed' && (
-          <div className="parsed-view">
-            <button
-              type="button"
-              className="link"
-              onClick={() => setShowParsedJson((v) => !v)}
-            >
-              {showParsedJson ? 'Hide parsed resume JSON' : 'View parsed resume JSON'}
-            </button>
-            {showParsedJson && (
-              <pre className="json-view">{JSON.stringify(parsed.resume, null, 2)}</pre>
-            )}
-          </div>
-        )}
         {uploadError && (
           <p className="field-error" role="alert">
             {uploadError}

@@ -9,6 +9,7 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { api } from '../api'
 import { shortUrl } from '../lib/format'
+import { getSelectedModels } from '../lib/modelConfig'
 import { isTerminal, STATUS_LABELS } from '../types'
 import type { Run } from '../types'
 
@@ -47,7 +48,13 @@ export default function StartForm({ onOpenRun, queueIds, onQueueStart }: StartFo
     setUrls((current) => current.filter((u) => u !== url))
 
   const startBatch = useMutation({
-    mutationFn: () => api.startRunBatch(urls),
+    mutationFn: () => {
+      const selected = getSelectedModels()
+      return api.startRunBatch(urls, {
+        eligibility_model: selected.eligibility,
+        field_matching_model: selected.fieldMatching,
+      })
+    },
     onSuccess: (data) => {
       onQueueStart(data.sessions.map((s) => s.id))
       setUrls([])

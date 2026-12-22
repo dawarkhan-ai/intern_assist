@@ -9,12 +9,13 @@ import AuthPanel from './components/AuthPanel'
 import BrowserView from './components/BrowserView'
 import HistoryPanel from './components/HistoryPanel'
 import LogsPanel from './components/LogsPanel'
+import ModelsPanel from './components/ModelsPanel'
 import MyDataPanel from './components/MyDataPanel'
 import StartForm from './components/StartForm'
 import StatusCard from './components/StatusCard'
 import WaitingBanner from './components/WaitingBanner'
 
-type Tab = 'run' | 'data' | 'history'
+type Tab = 'run' | 'data' | 'models' | 'history'
 
 export default function App() {
   const { user, isInitializing, logout } = useAuth()
@@ -176,17 +177,17 @@ export default function App() {
               db: {health.database ?? 'unknown'}
             </span>
           )}
-          {/* NEW — probes the user's OWN Ollama from this browser
-              (15 s cadence). The backend's ollama fields are now only
-              the fallback client's status, so the chip no longer uses
-              them. Tooltip shows the exact reason when unavailable. */}
+          {/* Probes the user's OWN Ollama from this browser (15 s cadence).
+              Tooltip shows the exact reason when unavailable. */}
           <span
             className={`chip${localAI && !localAI.reachable ? ' chip-error' : ''}`}
+            onClick={() => setTab('models')}
+            style={{ cursor: 'pointer' }}
             title={
               localAI
                 ? localAI.reachable
-                  ? `Local AI (Ollama ${localAI.model}) ready at ${localAI.url} — inference runs on this computer`
-                  : `Local AI unavailable: ${localAI.detail ?? 'not reachable'}`
+                  ? `Local AI ready at ${localAI.url} — click to configure per-task models`
+                  : `Local AI unavailable: ${localAI.detail ?? 'not reachable'} (click to configure models)`
                 : 'Checking the local AI (Ollama) on this computer…'
             }
           >
@@ -226,6 +227,14 @@ export default function App() {
           onClick={() => setTab('data')}
         >
           My data
+        </button>
+        <button
+          role="tab"
+          aria-selected={tab === 'models'}
+          className={`tab ${tab === 'models' ? 'tab-active' : ''}`}
+          onClick={() => setTab('models')}
+        >
+          Models
         </button>
         <button
           role="tab"
@@ -333,6 +342,8 @@ export default function App() {
           )}
 
           {tab === 'data' && <MyDataPanel />}
+
+          {tab === 'models' && <ModelsPanel localAI={localAI} />}
 
           {tab === 'history' && (
             <HistoryPanel

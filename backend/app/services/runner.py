@@ -54,7 +54,6 @@ from app.core.config import (
     HEADLESS_BROWSER,
     MANUAL_PAUSE_TIMEOUT_SECONDS,
     MAX_APPLICATION_PAGES,
-    OLLAMA_MODEL,
     REMOTE_BROWSER_CONTROL,
 )
 from app.core.logging_utils import get_logger
@@ -221,7 +220,9 @@ def _switch_to_application_page(context, page, logger):
 
 
 def run_job_application(url: str, session_id: str | None = None,
-                        logger=None, user_id: str | None = None) -> dict:
+                        logger=None, user_id: str | None = None,
+                        eligibility_model: str | None = None,
+                        field_matching_model: str | None = None) -> dict:
     """Run the full scrape → eligibility → apply flow for one job URL.
 
     Returns a summary dict. Progress (and pauses) are reported to the
@@ -369,21 +370,16 @@ def run_job_application(url: str, session_id: str | None = None,
 
                 _check_cancelled()
 
-                # 3. Candidate data — storage layer (Neon per-user rows with
-                #    the legacy data/ files as fallback).
-                resume_data = storage.load_resume(user_id=user_id)
-                logger.info("Resume fetched successfully.")
-
+                # 3. Candidate data — storage layer (Neon per-user profile_* tables)
                 candidate_profile = storage.load_candidate_profile(
                     user_id=user_id)
                 logger.info("Candidate profile fetched successfully.")
 
-                # 4. Eligibility check via the local AI model.
-                #    CHANGED — session_id forwards the check to the AI
-                #    bridge: the user's BROWSER runs the prompt on their
-                #    own Ollama (the model lives on the user's machine,
-                #    not next to a cloud backend). The backend-side
-                #    client stays as the fallback for native setups.
+                # 4. Eligibility check via the user's local AI model.
+                #    session_id forwards the check to the AI bridge: the
+                #    user's BROWSER runs the prompt on their own Ollama.
+                chosen_elig_model = eligibility_model or "qwen3.5:2b-q4_K_M"
+                chosen_fm_model = field_matching_model or "qwen3.5:2b-q4_K_M"
                 if session_id:
                     store.update_session(
                         session_id, message="Checking eligibility (local AI via your browser)…"
@@ -391,10 +387,9 @@ def run_job_application(url: str, session_id: str | None = None,
                 logger.info("Checking eligibility…")
                 eligibility_result = check_eligibility(
                     json.dumps(web_data, indent=4),
-                    json.dumps(resume_data, indent=4),
                     json.dumps(candidate_profile, indent=4),
                     logger,
-                    model=OLLAMA_MODEL,
+                    model=chosen_elig_model,
                     session_id=session_id,
                 )
                 logger.info("Eligibility check done.")
@@ -402,7 +397,7 @@ def run_job_application(url: str, session_id: str | None = None,
                 # NEW — persist the AI verdict (never raises; skipped silently
                 # when Neon is unavailable).
                 db_service.record_evaluation(
-                    user_id, session_id, url, OLLAMA_MODEL, eligibility_result,
+                    user_id, session_id, url, chosen_elig_model, eligibility_result,
                 )
 
                 _check_cancelled()
@@ -465,13 +460,12 @@ def run_job_application(url: str, session_id: str | None = None,
                     resume_path = None
                 run_application_flow(
                     page,
-                    resume_data,
                     candidate_profile,
                     logger,
                     resume_path=resume_path,
                     max_pages=MAX_APPLICATION_PAGES,
                     interact_cb=interact_cb,
-                    model=OLLAMA_MODEL,
+                    model=chosen_fm_model,
                     context=context,
                     listing_page=listing_page,
                     session_id=session_id,

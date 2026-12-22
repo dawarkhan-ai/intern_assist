@@ -7,22 +7,19 @@ comes from the token, never from the client).
     GET  /me/resume                 metadata of stored resume PDFs
     POST /me/resume                 upload the original PDF (stored BYTEA)
     GET  /me/resume/pdf             download the current PDF
+    GET  /me/resume/text            extract raw PDF text for browser auto-fill
     DELETE /me/resume/current       delete the current PDF version
-    GET  /me/resume/extracted       structured resume (assembled dict)
-    PUT  /me/resume/extracted       store/replace it (stored structured)
-    POST /me/resume/parse           store the browser-parsed resume
-                                    (no body = legacy backend parse)
     GET  /me/evaluations            AI eligibility evaluations (own only)
     GET  /me/applications           application history (own only)
     GET  /me/applications/{sid}     one history entry (own only)
 
-CHANGED — structured storage: PUT /me/profile and the resume endpoints
-decompose the incoming dict into the profile_* / resume_* relational
-tables (via app.db.repository); GET responses are assembled back into
-the same dict shapes, so the frontend contract is unchanged.
+CHANGED — structured storage: PUT /me/profile decomposes the incoming
+dict into the profile_* relational tables (via app.db.repository);
+GET /me/profile assembles it back into the same dict shape. Parsed
+resume tables were removed — the browser parses the PDF text on the
+fly to auto-fill the candidate profile form.
 """
 
-import json
 import logging
 
 from fastapi import (APIRouter, Depends, File, HTTPException, Response,
@@ -38,10 +35,8 @@ from app.schemas import (
     ApplicationHistoryOut,
     CandidateProfileIn,
     CandidateProfileOut,
-    ExtractedResumeIn,
-    ExtractedResumeOut,
-    ParsedResumeIn,
     ResumeFileOut,
+    ResumeTextOut,
 )
 from app.services import resume_parser
 
@@ -90,19 +85,7 @@ async def upload_my_resume(
     file: UploadFile = File(..., description="Resume PDF (max 10 MB)."),
     user: User = Depends(get_current_user),
 ):
-    """Upload the original resume PDF.
-
-    Stored as BYTEA in the database and marked as the user's current
-    version.
-
-    CHANGED (local AI placement): the Ollama model runs on the USER'S
-    machine, so the backend no longer calls it. Here the backend only
-    extracts the raw PDF text (PyMuPDF — plain text extraction, not
-    AI) and stores it with ``parse_status="pending"``. The FRONTEND
-    then parses that text with the user's own Ollama
-    (frontend/src/lib/localAI.ts) and stores the structured result via
-    POST /me/resume/parse {"resume": …}. The outcome is readable via
-    GET /me/resume/extracted."""
+    """Upload the original resume PDF (stored as BYTEA in ``resumes``)."""
     data = await file.read()
     if not data:
         raise HTTPException(422, "Empty file.")
@@ -122,81 +105,21 @@ async def upload_my_resume(
     row = db_service.get_current_resume_file(user.id)
     if row is None:  # defensive — save just returned an id
         raise HTTPException(503, "Resume write did not persist — try again.")
-
-    # CHANGED — text extraction only (NOT AI): the browser does the
-    # structured parsing on the user's own local model afterwards.
-    raw_text = ""
-    parse_status = "pending"
-    parse_error = None
-    try:
-        raw_text = resume_parser.extract_pdf_text(data)
-    except ValueError as exc:
-        # Scanned/image PDF (no text layer) — there is nothing for the
-        # browser to parse either, so mark it failed right away.
-        parse_status = "failed"
-        parse_error = str(exc)
-    db_service.store_resume(
-        user.id,
-        {},
-        resume_file_id=row.id,
-        raw_text=raw_text,
-        parse_status=parse_status,
-        parse_error=parse_error,
-    )
     return row
 
 
-@router.post("/resume/parse", response_model=ExtractedResumeOut)
-def parse_my_resume(
-    payload: ParsedResumeIn | None = None,
-    user: User = Depends(get_current_user),
-):
-    """Store the browser-parsed structured resume (primary path), or
-    re-run the legacy backend-side parse (fallback).
-
-    CHANGED (local AI placement):
-
-    * WITH a body (``{"resume": …}``): the user's browser already ran
-      the raw resume text through THEIR OWN Ollama
-      (frontend/src/lib/localAI.ts). The backend validates + normalises
-      the payload and stores it row-by-row with
-      ``parse_status="parsed"`` (or "failed" when unusable).
-    * WITHOUT a body: the legacy behaviour — the backend extracts the
-      PDF text and calls its own Ollama client. Only useful when the
-      backend runs on the same machine as the model (native setup)."""
+@router.get("/resume/text", response_model=ResumeTextOut)
+def get_my_resume_text(user: User = Depends(get_current_user)):
+    """Extract raw text on the fly from the user's current PDF so the
+    browser can parse it with local Ollama and auto-fill the profile."""
     row = db_service.get_current_resume_file(user.id)
     if row is None:
         raise HTTPException(404, "No resume uploaded yet — POST /me/resume.")
-
-    if payload is not None:
-        # PRIMARY — browser-parsed result. Validate + normalise, then
-        # store. An unusable payload is recorded as parse_status=
-        # "failed" (NOT a 400) so the raw text survives for a retry.
-        try:
-            shaped = resume_parser.shape_parsed_resume(payload.resume)
-        except ValueError as exc:
-            db_service.store_resume(
-                user.id, {}, resume_file_id=row.id,
-                parse_status="failed", parse_error=str(exc),
-            )
-            return _extracted_resume_response(user.id)
-        db_service.store_resume(
-            user.id, shaped, resume_file_id=row.id,
-            parse_status="parsed", parse_error=None,
-        )
-        return _extracted_resume_response(user.id)
-
-    # FALLBACK — the legacy backend-side parse (own Ollama client).
-    parsed = resume_parser.parse_resume(bytes(row.content))
-    db_service.store_resume(
-        user.id,
-        parsed["resume"],
-        resume_file_id=row.id,
-        raw_text=parsed["raw_text"],
-        parse_status=parsed["parse_status"],
-        parse_error=parsed["parse_error"],
-    )
-    return _extracted_resume_response(user.id)
+    try:
+        raw_text = resume_parser.extract_pdf_text(bytes(row.content))
+        return ResumeTextOut(raw_text=raw_text, error=None)
+    except ValueError as exc:
+        return ResumeTextOut(raw_text="", error=str(exc))
 
 
 @router.get("/resume/pdf")
@@ -227,50 +150,7 @@ def delete_my_current_resume(user: User = Depends(get_current_user),
     )
     if deleted.rowcount == 0:
         raise HTTPException(404, "No current resume to delete.")
-    db_service.store_resume(user.id, {}, reset_parse=True)
     return Response(status_code=204)
-
-
-# ---------------------------------------------------------------
-# Parsed resume (structured resume_* tables)
-# ---------------------------------------------------------------
-def _extracted_resume_response(user_id) -> ExtractedResumeOut:
-    resume = db_service.resume_as_dict(user_id)
-    info = db_service.get_resume_info_row(user_id)
-    if resume is None and info is None:
-        raise HTTPException(404, "No extracted resume stored yet — "
-                                 "upload a resume PDF to parse one.")
-    return ExtractedResumeOut(
-        resume=resume or {},
-        extracted_at=info.extracted_at,
-        raw_text=info.raw_text if info else "",
-        parse_status=info.parse_status if info else "manual",
-        parse_error=info.parse_error if info else None,
-    )
-
-
-@router.get("/resume/extracted", response_model=ExtractedResumeOut)
-def get_my_extracted_resume(user: User = Depends(get_current_user)):
-    return _extracted_resume_response(user.id)
-
-
-@router.put("/resume/extracted", response_model=ExtractedResumeOut)
-def put_my_extracted_resume(payload: ExtractedResumeIn,
-                            user: User = Depends(get_current_user)):
-    """Store the structured resume used by eligibility + filler.
-
-    The dict is decomposed into the resume_* tables; if a resume PDF is
-    uploaded it is linked automatically, otherwise the data stands
-    alone."""
-    current = db_service.get_current_resume_file(user.id)
-    stored = db_service.store_resume(
-        user.id, payload.resume,
-        resume_file_id=current.id if current else None,
-    )
-    if stored is None:
-        raise HTTPException(503, "Could not store the resume data — the "
-                                 "database write failed. Try again.")
-    return _extracted_resume_response(user.id)
 
 
 # ---------------------------------------------------------------

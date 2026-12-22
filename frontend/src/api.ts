@@ -15,9 +15,9 @@ import type {
   BatchStartResponse,
   BrowserStatusResponse,
   CandidateProfileResponse,
-  ExtractedResumeResponse,
   HealthResponse,
   ResumeFileMeta,
+  ResumeTextResponse,
   RunResponse,
   SessionListResponse,
   TokenResponse,
@@ -148,10 +148,21 @@ export const api = {
 
   /** NEW — POST /applications/batch — queue up to 10 job URLs, processed
    *  one after another by the backend. */
-  startRunBatch: (urls: string[]) =>
+  startRunBatch: (
+    urls: string[],
+    models?: { eligibility_model?: string; field_matching_model?: string },
+  ) =>
     request<BatchStartResponse>('/applications/batch', {
       method: 'POST',
-      body: JSON.stringify({ urls }),
+      body: JSON.stringify({
+        urls,
+        ...(models?.eligibility_model
+          ? { eligibility_model: models.eligibility_model }
+          : {}),
+        ...(models?.field_matching_model
+          ? { field_matching_model: models.field_matching_model }
+          : {}),
+      }),
     }),
 
   /** NEW — GET /applications — session list (own ones when authed). */
@@ -218,17 +229,9 @@ export const api = {
   deleteCurrentResume: () =>
     request<void>('/me/resume/current', { method: 'DELETE', raw: true }),
 
-  getExtractedResume: () => request<ExtractedResumeResponse>('/me/resume/extracted'),
-
-  /** POST /me/resume/parse — stores the resume the BROWSER parsed with
-   *  the user's own local Ollama (primary path). The backend's
-   *  server-side parse fallback is reachable via POST /me/resume/parse
-   *  with no body (native same-machine setups only; not used here). */
-  storeParsedResume: (resume: Record<string, unknown>) =>
-    request<ExtractedResumeResponse>('/me/resume/parse', {
-      method: 'POST',
-      body: JSON.stringify({ resume }),
-    }),
+  /** GET /me/resume/text — extracts raw text on the fly from the
+   *  current PDF so the browser can parse it and auto-fill the profile. */
+  getResumeText: () => request<ResumeTextResponse>('/me/resume/text'),
 
   getEvaluations: () => request<AIEvaluation[]>('/me/evaluations'),
 

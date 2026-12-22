@@ -4,37 +4,24 @@ The user uploads only the original PDF — this module turns it into the
 structured ``resume.json``-shaped data without any manual JSON editing:
 
     1. raw text   — PyMuPDF (fitz) extracts the PDF's plain text
-    2. structure  — the resume JSON is built from that text
+    2. structure  — the user's browser parses that text with THEIR OWN
+                    local Ollama (frontend/src/lib/localAI.ts →
+                    parseResumeText) and posts the structured result
+                    back via POST /me/resume/parse {"resume": …}.
 
-CHANGED (local AI placement): step 2 no longer runs on the backend.
-The local Ollama model lives on the USER'S machine, so the BROWSER
-does the inference (frontend/src/lib/localAI.ts → parseResumeText)
-and posts the structured result back via POST /me/resume/parse
-{"resume": …}. This module now provides:
+This module provides:
 
 * ``extract_pdf_text``      — step 1 (plain text, NOT AI), used by the
                               upload endpoint to store the raw text
                               with parse_status="pending".
 * ``shape_parsed_resume``   — validates + normalises the browser's
                               JSON before it is stored.
-* ``parse_resume``          — the LEGACY full backend-side pipeline
-                              (text + Ollama). Kept as the fallback
-                              for a native same-machine deployment
-                              (POST /me/resume/parse without a body).
 
 The raw text and the parse outcome are stored alongside the parsed
 JSON (``extracted_resumes`` table) so the AI evaluation step can reuse
 the text and re-parsing stays possible.
 """
 
-import json
-import re
-
-import ollama  # noqa: F401 — kept for backward-compat imports elsewhere
-
-from app.core.config import OLLAMA_MODEL
-from app.core.ollama_status import describe_host, get_client, is_available, \
-    last_error_detail
 from app.core.logging_utils import get_logger
 
 logger = get_logger(__name__)
@@ -43,26 +30,6 @@ MAX_RESUME_CHARS = 20000
 
 PARSE_STATUS_OK = "parsed"
 PARSE_STATUS_FAILED = "failed"
-
-_PROMPT = """You are a resume parser. Convert the resume text below into
-exactly this JSON shape (omit keys you have no data for; use "" or []
-for unknown values — never invent facts):
-
-{{
-  "personal_information": {{
-    "full_name": "", "email": "", "phone": "", "phone_number": "",
-    "location": "", "linkedin": "", "github": "", "portfolio": ""
-  }},
-  "summary": "",
-  "skills": ["..."],
-  "education": [{{"degree": "", "institution": "", "year": "", "grade": ""}}],
-  "experience": [{{"role": "", "company": "", "duration": "", "description": ""}}],
-  "projects": [{{"name": "", "description": "", "technologies": [""]}}],
-  "certifications": [{{"name": "", "issuer": "", "year": ""}}]
-}}
-
-Resume text:
-"""
 
 
 def extract_pdf_text(content: bytes) -> str:
@@ -337,15 +304,6 @@ def _looks_parsed(resume: dict) -> bool:
     )
 
 
-def _parse_json_block(content: str) -> dict:
-    """The model must answer with JSON; tolerate markdown fences just
-    in case."""
-    match = re.search(r"\{.*\}", content, re.DOTALL)
-    if not match:
-        raise ValueError("The model did not return a JSON object.")
-    return json.loads(match.group(0))
-
-
 def shape_parsed_resume(result) -> dict:
     """Validate + normalise the BROWSER's parsed resume before it is
     stored (POST /me/resume/parse {"resume": …}). Raises ValueError
@@ -360,60 +318,3 @@ def shape_parsed_resume(result) -> dict:
             "The parsed resume has no usable data (no name, skill or "
             "experience entry).")
     return shaped
-
-
-def parse_resume(content: bytes, model: str | None = None) -> dict:
-    """Full pipeline: PDF bytes → {resume, raw_text, parse_status,
-    parse_error}. Never raises — failures are reported through
-    ``parse_status``/``parse_error`` so the upload always succeeds."""
-    model = model or OLLAMA_MODEL
-    out = {"resume": {}, "raw_text": "", "parse_status": PARSE_STATUS_FAILED,
-           "parse_error": None}
-    try:
-        raw_text = extract_pdf_text(content)
-    except ValueError as exc:
-        out["parse_error"] = str(exc)
-        return out
-    out["raw_text"] = raw_text
-
-    try:
-        # CHANGED: fast cached probe — when the local AI is down the
-        # parse fails in seconds with a clear, ACTIONABLE message
-        # (exact reason + the host-side fix) instead of hanging on a
-        # full request timeout.
-        if not is_available(logger):
-            why = last_error_detail() or f"not reachable at {describe_host()}"
-            raise RuntimeError(
-                f"{why}. HOST-SIDE FIX: 1) on the host, make sure Ollama is "
-                "running and exposed to the network — Windows Ollama app: "
-                "Settings → 'Expose Ollama to the network' (OLLAMA_HOST="
-                "0.0.0.0), CLI: set OLLAMA_HOST=0.0.0.0 and restart Ollama; "
-                "2) pull the model: ollama pull " + model + "; 3) test it in "
-                "the host browser: http://localhost:11434 should say "
-                "'Ollama is running'.")
-        client = get_client()
-        response = client.chat(
-            model=model,
-            messages=[{"role": "user",
-                       "content": _PROMPT + raw_text}],
-            format="json",
-            options={"temperature": 0, "num_ctx": 16384,
-                     "num_predict": 2048},
-        )
-        result = _parse_json_block(response["message"]["content"])
-        if not isinstance(result, dict):
-            raise ValueError("The model returned a non-object JSON value.")
-        resume = _shape(result)
-        if not _looks_parsed(resume):
-            raise ValueError(
-                "The model returned JSON without usable resume data.")
-        out["resume"] = resume
-        out["parse_status"] = PARSE_STATUS_OK
-        logger.info("Resume parsed with local model %s.", model)
-    except Exception as exc:  # noqa: BLE001 — Ollama down, bad JSON, …
-        logger.warning("Resume parsing failed: %s", exc)
-        out["parse_error"] = (
-            f"Local AI could not structure this resume ({exc}). "
-            "The raw text was saved — fill the profile form manually or "
-            "retry the parse.")
-    return out

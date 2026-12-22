@@ -26,18 +26,17 @@ Frontend (Browser)
 
 How each AI feature flows now:
 
-| Feature | Before | Now |
-|---|---|---|
-| Resume parsing | backend called Ollama | backend extracts raw PDF text (PyMuPDF, not AI) → **browser** parses it with the user's Ollama → result stored via `POST /me/resume/parse {"resume": …}` |
-| Eligibility check (during a run) | backend called Ollama | backend parks the prompt (AI bridge) → **browser** runs it on the user's Ollama → answer posted back via `POST /applications/{id}/ai/answer` |
-| Form field matching (during a run) | backend called Ollama | same AI bridge, one prompt per unmatched field |
-| AI status chip | backend probed Ollama | **browser** probes Ollama directly (`hooks/useLocalAIStatus.ts`) |
+| Feature | How it works |
+|---|---|
+| Resume parsing (profile auto-fill) | backend extracts raw PDF text on the fly (`GET /me/resume/text`) → **browser** parses it with the user's selected Ollama model → auto-fills the Candidate Profile form (no parsed-resume DB tables) |
+| Eligibility check (during a run) | backend uses `candidate_profile` only, parks the prompt + model config in `ai_broker` → **browser** runs it on the user's Ollama → answer posted back via `POST /applications/{id}/ai/answer` |
+| Form field matching (during a run) | same AI bridge, batched per page using `candidate_profile` only |
+| Per-task model selection | **Models** tab displays `ModelEvaluation/temp.txt` benchmark tables and lets the user pick a model per task with its exact best-test prompt & options |
+| AI status chip | **browser** probes Ollama directly (`hooks/useLocalAIStatus.ts`) |
 
-The backend-side Ollama client still exists but is only a **fallback**
-(useful when the backend runs natively on the same machine as the
-model, or for CLI runs). If the browser does not answer within
-`AI_BRIDGE_TIMEOUT_SECONDS`, the run falls back / skips the AI step —
-it never hangs.
+Ollama runs **only** on the user's computer — there is no backend-side
+Ollama client or fallback. If the browser does not answer within
+`AI_BRIDGE_TIMEOUT_SECONDS`, the run skips the AI step and never hangs.
 
 ## 1. Project Structure
 
@@ -51,7 +50,7 @@ intern_assist/                 # Repository root
 │
 ├── backend/
 │   ├── app/
-│   │   ├── core/              # config, logging, security, ollama_status (fallback client)
+│   │   ├── core/              # config, logging, security
 │   │   ├── services/
 │   │   │   ├── ai_broker.py   # NEW — AI bridge: parks prompts for the browser
 │   │   │   ├── runner.py      # end-to-end run orchestration
@@ -65,10 +64,12 @@ intern_assist/                 # Repository root
 │
 └── frontend/
     ├── src/
-    │   ├── lib/localAI.ts             # NEW — Ollama client IN the browser
-    │   ├── hooks/useAIBridge.ts       # NEW — relays backend AI tasks to local Ollama
-    │   ├── hooks/useLocalAIStatus.ts  # NEW — header chip probes Ollama directly
-    │   ├── components/MyDataPanel.tsx # local-AI resume parse flow
+    │   ├── lib/localAI.ts             # Ollama client IN the browser
+    │   ├── lib/modelConfig.ts         # Per-task model config + ModelEvaluation tables
+    │   ├── hooks/useAIBridge.ts       # Relays backend AI tasks to local Ollama
+    │   ├── hooks/useLocalAIStatus.ts  # Header chip probes Ollama directly
+    │   ├── components/ModelsPanel.tsx # Models tab (per-task model selection)
+    │   ├── components/MyDataPanel.tsx # PDF upload + local-AI profile auto-fill
     │   └── ...
     └── ...
 
@@ -230,10 +231,6 @@ JWT_SECRET_KEY=your_strong_secret_key
 
 Keep `.env` private. Never commit it to Git.
 
-> The old `OLLAMA_HOST` setting is no longer required for the primary
-> AI path — the browser talks to Ollama directly. Leave `OLLAMA_HOST`
-> blank unless you want to configure the backend-side FALLBACK client.
-
 **Important:** Neon requires SSL. Its connection string should include `sslmode=require`. The backend also handles this automatically if it is missing.
 
 ### Database Schema Creation
@@ -282,7 +279,7 @@ docker compose exec backend alembic revision --autogenerate -m "describe change"
 docker compose exec backend alembic upgrade head
 ```
 
-Migration `0003` converts the older JSONB profile/resume storage into structured relational tables. Use migrations carefully when working with an existing database.
+Migration `0003` converts the older JSONB profile/resume storage into structured relational tables, and migration `0004` drops the parsed-resume tables (`resume_infos` and `resume_*`) so only `resumes` (original PDF BYTEA) and `profile_*` (candidate profile) are stored. Use migrations carefully when working with an existing database.
 
 > For an existing database, check its current schema and Alembic revision before applying migrations. Avoid mixing automatic schema creation and migration workflows without understanding the current database state.
 
@@ -297,13 +294,16 @@ calls the Ollama on the same machine directly, so:
 * The model must simply be running and pulled **on the machine where
   the browser runs**.
 
-### 6.1 Install and Pull the Model
+### 6.1 Install and Pull the Models
 
 On the user's computer (Windows CMD or any OS):
 
 ```cmd
-ollama pull phi4-mini:3.8b-q4_K_M
+ollama pull qwen3.5:2b-q4_K_M
+ollama pull llama3.2:1b-instruct-q4_K_M
 ```
+
+You can choose which model to use for each task (**Resume Parsing**, **Eligibility Checking & Score Finding**, and **Form Field Matching**) in the **Models** tab using the attached `ModelEvaluation/temp.txt` benchmark tables, or enter any custom pulled Ollama model.
 
 Verify in the local browser: `http://localhost:11434` must say
 **"Ollama is running"**.
@@ -315,7 +315,7 @@ Verify in the local browser: `http://localhost:11434` must say
 ```env
 VITE_API_URL=http://localhost:8000
 VITE_OLLAMA_URL=http://localhost:11434
-VITE_OLLAMA_MODEL=phi4-mini:3.8b-q4_K_M
+VITE_OLLAMA_MODEL=qwen3.5:2b-q4_K_M
 ```
 
 The header AI chip probes Ollama **from the browser** every 15 s:
@@ -356,18 +356,9 @@ blocks the run thread:
    response.
 
 If the tab is closed or the local AI is down, the task times out
-(`AI_BRIDGE_TIMEOUT_SECONDS`, default 90 s) and the run falls back to
-the backend-side Ollama client (native setups) or skips the AI step —
-the run never hangs. **Keep the app tab open during runs** so the
-bridge can answer.
-
-### 6.5 Legacy backend-side fallback (optional)
-
-If the backend runs natively on the same machine as Ollama, the old
-backend-side client still works as a fallback: set `OLLAMA_HOST` in
-`backend/.env` if needed (blank = auto-detect). From a cloud backend
-this fallback is simply unreachable and is skipped — the browser path
-is the primary one.
+(`AI_BRIDGE_TIMEOUT_SECONDS`, default 90 s) and the run skips the AI
+step — the run never hangs. **Keep the app tab open during runs** so
+the bridge can answer.
 
 ## 7. Run the Backend
 
@@ -472,15 +463,14 @@ Intern Assist uses structured PostgreSQL tables instead of storing the complete 
 | Project technologies | `profile_project_technologies` |
 | Certifications | `profile_certifications` |
 | Saved application answers | `profile_answers` |
-| Parsed resume information | `resume_infos` and `resume_*` tables |
 | Original resume PDF | `resumes` |
 | AI eligibility results | `ai_evaluations` |
 | Application history | `application_history` |
 
 ### Important Database Behaviour
 
-- Resume PDFs are stored in PostgreSQL.
-- Resume parsing extracts information into structured tables.
+- Original resume PDFs are stored in PostgreSQL (`resumes` table).
+- Candidate profile data is stored in structured `profile_*` tables and used by eligibility checking, rule-based matching, and AI field matching.
 - Application history survives backend restarts.
 - User data is isolated by authenticated account.
 - Every application run requires authentication.
@@ -496,16 +486,14 @@ tooltip.
 | Check | How | Expected |
 |---|---|---|
 | Ollama running on the user's computer | open `http://localhost:11434` in the local browser | "Ollama is running" |
-| Model pulled | `ollama list` | `phi4-mini:3.8b-q4_K_M` present |
+| Model pulled | `ollama list` | `qwen3.5:2b-q4_K_M` (or your selected model) present |
 | Frontend env | `frontend/.env` | `VITE_OLLAMA_URL` / `VITE_OLLAMA_MODEL` correct |
 | CORS (remote frontend only) | browser DevTools console | no `Failed to fetch` CORS error — else set `OLLAMA_ORIGINS="*"` on the Ollama machine and restart it |
 | Mixed content (HTTPS frontend) | browser DevTools console | no mixed-content block — Chrome/Edge allow `http://localhost` from HTTPS pages; other browsers may not |
 
-### Resume upload says "Local AI parse failed"
+### Resume auto-fill says "Local AI parse failed"
 
-The PDF and its raw text were still stored (`parse_status: failed` or
-`pending`). Fix the local AI per the table above, then press
-**"Parse with local AI"** in My data — no re-upload needed.
+The PDF is still stored in `resumes`. Fix the local AI per the table above (or pick another pulled model in the **Models** tab), then press **"Auto-fill profile (local AI)"** in **My data** — no re-upload needed.
 
 ### A run log says "no browser answer within 90 s"
 
@@ -516,22 +504,11 @@ The backend asked the AI bridge but no tab answered:
 - Slow machines may need a larger `AI_BRIDGE_TIMEOUT_SECONDS` in
   `backend/.env`.
 
-### Legacy fallback checks (backend-side Ollama only)
-
-Only relevant when the backend runs natively on the same machine as
-the model and you configured `OLLAMA_HOST`:
-
-| Check | Command | Expected |
-|---|---|---|
-| Backend container → Ollama | `docker compose exec backend sh -c "curl -s --max-time 3 http://<host>:11434"` | `Ollama is running` |
-| Windows gateway IP unchanged | Ubuntu: `ip route \| grep default` | same IP as in `backend/.env` |
-
 ## 12. Important Notes
 
-- The LOCAL AI (Ollama) runs on the user's computer and the BROWSER
-  does the inference — see the Architecture section and Section 6.
-- The backend-side Ollama client is only a fallback; `OLLAMA_HOST` is
-  optional now.
+- The LOCAL AI (Ollama) runs **only** on the user's computer and the
+  BROWSER does all inference — see the Architecture section and
+  Section 6. There is no backend-side Ollama fallback.
 - Backend runs inside a Linux Docker container through WSL2.
 - Frontend runs natively on Windows.
 - Docker provides Xvfb, x11vnc and noVNC for remote browser control.
