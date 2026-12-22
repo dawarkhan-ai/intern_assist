@@ -219,10 +219,136 @@ def _switch_to_application_page(context, page, logger):
     return new_page
 
 
+def run_job_eligibility_check(
+    url: str,
+    session_id: str | None = None,
+    logger=None,
+    user_id: str | None = None,
+    eligibility_model: str | None = None,
+) -> dict:
+    """Job Queue stage: scrape a job URL, run AI eligibility checking
+    via the user's browser AI bridge, record the evaluation, and return
+    the result without opening the application form."""
+    logger = logger or get_logger()
+    if user_id is None:
+        raise ValueError(
+            "user_id is required — eligibility checks read the logged-in "
+            "user's profile from the database.")
+
+    def _check_cancelled() -> None:
+        if session_id and store.is_cancelled(session_id):
+            raise ApplicationCancelled("Cancelled by user.")
+
+    chosen_elig_model = eligibility_model or "qwen3.5:2b-q4_K_M"
+    summary: dict = {
+        "url": url,
+        "stage": "job_queue",
+        "eligible": None,
+        "matching_score": None,
+        "reason": None,
+        "pages_filled": 0,
+        "final_review": False,
+    }
+
+    if session_id:
+        store.update_session(
+            session_id, status=RUNNING, message="Opening job page for eligibility check…"
+        )
+
+    try:
+        with sync_playwright() as p:
+            browser = None
+            context = None
+            try:
+                try:
+                    browser = p.chromium.launch(
+                        channel="chrome",
+                        headless=True,
+                        args=list(_BROWSER_LAUNCH_ARGS),
+                    )
+                except Exception:
+                    browser = p.chromium.launch(
+                        headless=True,
+                        args=list(_BROWSER_LAUNCH_ARGS),
+                    )
+                context = browser.new_context(no_viewport=True)
+                page = context.new_page()
+                page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                _check_cancelled()
+
+                raw_web_data = jd_scrap(page)
+                web_data = jd_parse(page, raw_web_data)
+                if session_id:
+                    store.update_session(
+                        session_id, message="Job page scraped — checking eligibility…"
+                    )
+                _check_cancelled()
+
+                candidate_profile = storage.load_candidate_profile(user_id=user_id)
+                eligibility_result = check_eligibility(
+                    json.dumps(web_data, indent=4),
+                    json.dumps(candidate_profile, indent=4),
+                    logger,
+                    model=chosen_elig_model,
+                    session_id=session_id,
+                )
+                db_service.record_evaluation(
+                    user_id, session_id, url, chosen_elig_model, eligibility_result,
+                )
+                _check_cancelled()
+
+                eligible = bool(
+                    eligibility_result and eligibility_result.get("eligible")
+                )
+                summary["eligible"] = eligible
+                summary["matching_score"] = (
+                    eligibility_result.get("matching_score")
+                    if isinstance(eligibility_result, dict)
+                    else None
+                )
+                summary["reason"] = (
+                    eligibility_result.get("reason")
+                    if isinstance(eligibility_result, dict)
+                    else None
+                )
+                summary["stopped"] = None if eligible else "not_eligible"
+
+                if session_id:
+                    msg = (
+                        f"Eligible (score {summary['matching_score']}/100) — ready for Application Queue."
+                        if eligible and summary["matching_score"] is not None
+                        else "Eligible — ready for Application Queue."
+                        if eligible
+                        else f"Not eligible: {summary['reason'] or 'did not pass filter'}"
+                    )
+                    store.update_session(
+                        session_id,
+                        status=COMPLETED,
+                        message=msg,
+                        result=summary,
+                    )
+                return summary
+            finally:
+                _close_quietly(context, "browser context")
+                _close_quietly(browser, "browser")
+    except ApplicationCancelled:
+        if session_id:
+            store.update_session(session_id, status=CANCELLED, message="Cancelled.")
+        raise
+    except Exception as exc:
+        logger.exception("Job Queue check failed for %s: %s", url, exc)
+        if session_id:
+            store.update_session(
+                session_id, status=FAILED, message=str(exc), error=str(exc)
+            )
+        raise
+
+
 def run_job_application(url: str, session_id: str | None = None,
                         logger=None, user_id: str | None = None,
                         eligibility_model: str | None = None,
-                        field_matching_model: str | None = None) -> dict:
+                        field_matching_model: str | None = None,
+                        skip_eligibility: bool = False) -> dict:
     """Run the full scrape → eligibility → apply flow for one job URL.
 
     Returns a summary dict. Progress (and pauses) are reported to the
@@ -375,47 +501,52 @@ def run_job_application(url: str, session_id: str | None = None,
                     user_id=user_id)
                 logger.info("Candidate profile fetched successfully.")
 
-                # 4. Eligibility check via the user's local AI model.
-                #    session_id forwards the check to the AI bridge: the
-                #    user's BROWSER runs the prompt on their own Ollama.
+                # 4. Eligibility check (skipped when coming from the Job Queue
+                #    into the Application Queue, which only clicks Apply and
+                #    fills the application form).
                 chosen_elig_model = eligibility_model or "qwen3.5:2b-q4_K_M"
                 chosen_fm_model = field_matching_model or "qwen3.5:2b-q4_K_M"
-                if session_id:
-                    store.update_session(
-                        session_id, message="Checking eligibility (local AI via your browser)…"
-                    )
-                logger.info("Checking eligibility…")
-                eligibility_result = check_eligibility(
-                    json.dumps(web_data, indent=4),
-                    json.dumps(candidate_profile, indent=4),
-                    logger,
-                    model=chosen_elig_model,
-                    session_id=session_id,
-                )
-                logger.info("Eligibility check done.")
-
-                # NEW — persist the AI verdict (never raises; skipped silently
-                # when Neon is unavailable).
-                db_service.record_evaluation(
-                    user_id, session_id, url, chosen_elig_model, eligibility_result,
-                )
-
-                _check_cancelled()
-                summary["eligible"] = bool(
-                    eligibility_result and eligibility_result.get("eligible")
-                )
-
-                if not summary["eligible"]:
-                    # Not eligible — the checker already logged the reason.
-                    summary["stopped"] = "not_eligible"
+                if skip_eligibility:
+                    summary["eligible"] = True
+                    summary["stage"] = "application_queue"
+                    logger.info("Skipping eligibility check (Application Queue mode).")
+                else:
                     if session_id:
                         store.update_session(
-                            session_id,
-                            status=COMPLETED,
-                            message="Not eligible — application stopped.",
-                            result=summary,
+                            session_id, message="Checking eligibility (local AI via your browser)…"
                         )
-                    return summary
+                    logger.info("Checking eligibility…")
+                    eligibility_result = check_eligibility(
+                        json.dumps(web_data, indent=4),
+                        json.dumps(candidate_profile, indent=4),
+                        logger,
+                        model=chosen_elig_model,
+                        session_id=session_id,
+                    )
+                    logger.info("Eligibility check done.")
+
+                    # Persist the AI verdict (never raises; skipped silently
+                    # when Neon is unavailable).
+                    db_service.record_evaluation(
+                        user_id, session_id, url, chosen_elig_model, eligibility_result,
+                    )
+
+                    _check_cancelled()
+                    summary["eligible"] = bool(
+                        eligibility_result and eligibility_result.get("eligible")
+                    )
+
+                    if not summary["eligible"]:
+                        # Not eligible — the checker already logged the reason.
+                        summary["stopped"] = "not_eligible"
+                        if session_id:
+                            store.update_session(
+                                session_id,
+                                status=COMPLETED,
+                                message="Not eligible — application stopped.",
+                                result=summary,
+                            )
+                        return summary
 
                 logger.info("Applying application form…")
                 if session_id:

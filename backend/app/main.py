@@ -71,7 +71,7 @@ from app.routers import auth as auth_router
 from app.routers import user_data
 from app.routers import browser_router  # remote browser control (VNC/noVNC)
 from app.services import ai_broker  # AI bridge (browser inference)
-from app.services.runner import run_job_application
+from app.services.runner import run_job_application, run_job_eligibility_check
 from app.automation.application.exceptions import ApplicationCancelled
 from app.services.session_store import (
     AWAITING_MANUAL_ACTION,
@@ -158,6 +158,7 @@ class ApplicationCreate(BaseModel):
     url: str
     eligibility_model: str | None = None
     field_matching_model: str | None = None
+    skip_eligibility: bool = True
 
     @field_validator("url")
     @classmethod
@@ -168,12 +169,37 @@ class ApplicationCreate(BaseModel):
         return value
 
 
+class JobQueueBatchCreate(BaseModel):
+    """POST /jobs/batch: Job Queue stage — checks eligibility for up to
+    10 job URLs sequentially before passing eligible ones to the
+    Application Queue."""
+    urls: list[str] = Field(..., min_length=1, max_length=10)
+    eligibility_model: str | None = None
+
+    @field_validator("urls")
+    @classmethod
+    def _validate_urls(cls, value: list[str]) -> list[str]:
+        cleaned = []
+        for url in value:
+            url = url.strip()
+            if not url:
+                continue
+            if not url.lower().startswith(("http://", "https://")):
+                raise ValueError(
+                    f"URL must start with http:// or https://: {url[:80]}")
+            cleaned.append(url)
+        if not cleaned:
+            raise ValueError("Provide at least one job URL.")
+        return cleaned
+
+
 class ApplicationBatchCreate(BaseModel):
     """POST /applications/batch: queue up to 10 job URLs; they are
     processed strictly one after another."""
     urls: list[str] = Field(..., min_length=1, max_length=10)
     eligibility_model: str | None = None
     field_matching_model: str | None = None
+    skip_eligibility: bool = True
 
     @field_validator("urls")
     @classmethod
@@ -203,10 +229,28 @@ class AIBridgeAnswer(BaseModel):
 # ---------------------------------------------------------------
 # Background worker (one thread per application run)
 # ---------------------------------------------------------------
+def _run_job_check_in_background(url: str, session_id: str,
+                                  user_id: str,
+                                  eligibility_model: str | None = None) -> None:
+    try:
+        summary = run_job_eligibility_check(
+            url,
+            session_id=session_id,
+            user_id=user_id,
+            eligibility_model=eligibility_model,
+        )
+        logger.info("Job Queue session %s finished: %s", session_id, summary)
+    except ApplicationCancelled as exc:
+        logger.info("Job Queue session %s stopped: %s", session_id, exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Job Queue session %s failed: %s", session_id, exc)
+
+
 def _run_in_background(url: str, session_id: str,
                        user_id: str,
                        eligibility_model: str | None = None,
-                       field_matching_model: str | None = None) -> None:
+                       field_matching_model: str | None = None,
+                       skip_eligibility: bool = True) -> None:
     try:
         summary = run_job_application(
             url,
@@ -214,6 +258,7 @@ def _run_in_background(url: str, session_id: str,
             user_id=user_id,
             eligibility_model=eligibility_model,
             field_matching_model=field_matching_model,
+            skip_eligibility=skip_eligibility,
         )
         logger.info("Session %s finished: %s", session_id, summary)
     except ApplicationCancelled as exc:
@@ -237,7 +282,7 @@ def _run_in_background(url: str, session_id: str,
 # browsers, displays and data are fully independent.
 # ---------------------------------------------------------------
 
-_run_queue: "queue.Queue[tuple[str, str, str, str | None, str | None]]" = queue.Queue()
+_run_queue: "queue.Queue[tuple[str, str, str, str | None, str | None, bool, str]]" = queue.Queue()
 _queue_worker_started = False
 _queue_worker_lock = threading.Lock()
 
@@ -266,7 +311,7 @@ def _wait_until_run_idle(session_id: str) -> None:
 
 def _queue_worker() -> None:
     while True:
-        session_id, url, user_id, elig_model, fm_model = _run_queue.get()
+        session_id, url, user_id, elig_model, fm_model, skip_elig, stage = _run_queue.get()
         try:
             try:
                 current = store.get_session(session_id)
@@ -277,17 +322,26 @@ def _queue_worker() -> None:
             store.update_session(
                 session_id,
                 status=RUNNING,
-                message="Run started from the queue.",
+                message=(
+                    "Eligibility check started from Job Queue."
+                    if stage == "job_queue"
+                    else "Run started from Application Queue."
+                ),
             )
-            # Runs in its OWN thread; the worker waits below until this
-            # run stops actively automating — the next queued session
-            # only starts then (one active automation at a time).
-            thread = threading.Thread(
-                target=_run_in_background,
-                args=(url, session_id, user_id, elig_model, fm_model),
-                daemon=True,
-                name=f"application-{session_id}",
-            )
+            if stage == "job_queue":
+                thread = threading.Thread(
+                    target=_run_job_check_in_background,
+                    args=(url, session_id, user_id, elig_model),
+                    daemon=True,
+                    name=f"job-check-{session_id}",
+                )
+            else:
+                thread = threading.Thread(
+                    target=_run_in_background,
+                    args=(url, session_id, user_id, elig_model, fm_model, skip_elig),
+                    daemon=True,
+                    name=f"application-{session_id}",
+                )
             thread.start()
             _wait_until_run_idle(session_id)
         finally:
@@ -338,6 +392,7 @@ def create_application(payload: ApplicationCreate,
             user_id,
             payload.eligibility_model,
             payload.field_matching_model,
+            payload.skip_eligibility,
         ),
         daemon=True,
         name=f"application-{session['id']}",
@@ -346,6 +401,30 @@ def create_application(payload: ApplicationCreate,
     logger.info("Started session %s for user %s (%s)",
                 session["id"], user_id, session["url"])
     return {"session": session}
+
+
+@app.post("/jobs/batch", status_code=202)
+def create_job_queue_batch(payload: JobQueueBatchCreate,
+                           user: User = Depends(get_current_user)):
+    """Job Queue stage: queue up to 10 job URLs for AI eligibility
+    checking before passing eligible jobs to the Application Queue."""
+    user_id = str(user.id)
+    sessions = []
+    for url in payload.urls:
+        session = store.create_session(url, user_id=user_id, status=QUEUED)
+        sessions.append(session)
+        _run_queue.put((
+            session["id"],
+            session["url"],
+            user_id,
+            payload.eligibility_model,
+            None,
+            False,
+            "job_queue",
+        ))
+    _ensure_queue_worker()
+    logger.info("Queued %d job eligibility check(s) for user %s", len(sessions), user_id)
+    return {"sessions": sessions, "queued": len(sessions)}
 
 
 @app.post("/applications/batch", status_code=202)
@@ -365,6 +444,8 @@ def create_application_batch(payload: ApplicationBatchCreate,
             user_id,
             payload.eligibility_model,
             payload.field_matching_model,
+            payload.skip_eligibility,
+            "application_queue",
         ))
     _ensure_queue_worker()
     logger.info("Queued %d session(s) for user %s", len(sessions), user_id)

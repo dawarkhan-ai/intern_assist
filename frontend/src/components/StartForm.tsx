@@ -53,6 +53,7 @@ export default function StartForm({ onOpenRun, queueIds, onQueueStart }: StartFo
       return api.startRunBatch(urls, {
         eligibility_model: selected.eligibility,
         field_matching_model: selected.fieldMatching,
+        skip_eligibility: true,
       })
     },
     onSuccess: (data) => {
@@ -88,10 +89,12 @@ export default function StartForm({ onOpenRun, queueIds, onQueueStart }: StartFo
 
   return (
     <section className="card start-card">
-      <h3 className="card-title">Application queue</h3>
+      <h3 className="card-title">2. Application queue (apply &amp; fill form)</h3>
       <p className="card-sub">
-        Add up to {MAX_URLS} job URLs — they are processed one after another:
-        the next run starts only when the previous one has finished.
+        Eligible jobs from the Job queue automatically start here. This stage
+        only clicks <strong>Apply</strong> and fills the application form — no
+        eligibility check is repeated. You can also add URLs manually (max{' '}
+        {MAX_URLS}).
       </p>
 
       <form className="start-form" onSubmit={addUrl}>

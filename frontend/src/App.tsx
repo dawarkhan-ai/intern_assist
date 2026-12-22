@@ -4,10 +4,12 @@ import { useAuth } from './useAuth'
 import { useRun } from './hooks/useRun'
 import { useAIBridge } from './hooks/useAIBridge'
 import { useLocalAIStatus } from './hooks/useLocalAIStatus'
+import { getSelectedModels } from './lib/modelConfig'
 import { isTerminal } from './types'
 import AuthPanel from './components/AuthPanel'
 import BrowserView from './components/BrowserView'
 import HistoryPanel from './components/HistoryPanel'
+import JobQueueForm from './components/JobQueueForm'
 import LogsPanel from './components/LogsPanel'
 import ModelsPanel from './components/ModelsPanel'
 import MyDataPanel from './components/MyDataPanel'
@@ -38,11 +40,17 @@ export default function App() {
   // posts the answers back — see hooks/useAIBridge.ts. The bridge is
   // also stopped on logout: polling /ai/next without a token would only
   // spin 401s until the user dismisses the run.
+  // JOB QUEUE (stage 1: eligibility filter) — eligible URLs are
+  // automatically forwarded into the Application Queue (stage 2).
+  const [jobQueueIds, setJobQueueIds] = useState<string[]>([])
+  const [activeJobCheckId, setActiveJobCheckId] = useState<string | null>(null)
+
   const localAI = useLocalAIStatus()
-  useAIBridge(
-    run?.id ?? null,
-    !!user && !!run && !isTerminal(run.status),
-  )
+  // Run the AI bridge for the active Application Queue run, OR for the
+  // active Job Queue eligibility check when no application run is live.
+  const bridgeTargetId =
+    run && !isTerminal(run.status) ? run.id : activeJobCheckId
+  useAIBridge(bridgeTargetId, !!user && !!bridgeTargetId)
 
   // The run whose live browser stays pinned to the right side. Kept
   // mounted across tab switches so the VNC stream survives them; a
@@ -279,6 +287,33 @@ export default function App() {
 
           {tab === 'run' && (
             <>
+              <JobQueueForm
+                jobQueueIds={jobQueueIds}
+                onJobQueueStart={(ids) => {
+                  setJobQueueIds(ids)
+                  if (ids.length > 0) setActiveJobCheckId(ids[0])
+                }}
+                onActiveJobChange={setActiveJobCheckId}
+                onEnqueueEligible={(eligibleUrls) => {
+                  const selected = getSelectedModels()
+                  void api
+                    .startRunBatch(eligibleUrls, {
+                      eligibility_model: selected.eligibility,
+                      field_matching_model: selected.fieldMatching,
+                      skip_eligibility: true,
+                    })
+                    .then((data) => {
+                      const newIds = data.sessions.map((s) => s.id)
+                      setQueueIds((prev) => [...prev, ...newIds])
+                      if (newIds.length > 0 && !activeRunIdRef.current) {
+                        setRunId(newIds[0])
+                      }
+                    })
+                    .catch(() => {
+                      // surface via Application Queue status on next refresh
+                    })
+                }}
+              />
               <StartForm
                 onOpenRun={(sessionId) => setRunId(sessionId)}
                 queueIds={queueIds}

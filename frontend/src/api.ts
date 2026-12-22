@@ -146,16 +146,35 @@ export const api = {
   cancelRun: (id: string) =>
     request<RunResponse>(`/applications/${id}/cancel`, { method: 'POST' }),
 
-  /** NEW — POST /applications/batch — queue up to 10 job URLs, processed
-   *  one after another by the backend. */
+  /** POST /jobs/batch — Job Queue stage: check eligibility for up to 10 job URLs. */
+  startJobQueueBatch: (
+    urls: string[],
+    models?: { eligibility_model?: string },
+  ) =>
+    request<BatchStartResponse>('/jobs/batch', {
+      method: 'POST',
+      body: JSON.stringify({
+        urls,
+        ...(models?.eligibility_model
+          ? { eligibility_model: models.eligibility_model }
+          : {}),
+      }),
+    }),
+
+  /** POST /applications/batch — Application Queue stage: click Apply & fill form. */
   startRunBatch: (
     urls: string[],
-    models?: { eligibility_model?: string; field_matching_model?: string },
+    models?: {
+      eligibility_model?: string
+      field_matching_model?: string
+      skip_eligibility?: boolean
+    },
   ) =>
     request<BatchStartResponse>('/applications/batch', {
       method: 'POST',
       body: JSON.stringify({
         urls,
+        skip_eligibility: models?.skip_eligibility ?? true,
         ...(models?.eligibility_model
           ? { eligibility_model: models.eligibility_model }
           : {}),

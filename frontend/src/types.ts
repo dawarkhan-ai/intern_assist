@@ -21,7 +21,10 @@ export interface RunEvent {
 /** Summary dict the runner attaches when a run finishes. */
 export interface RunResult {
   url: string
+  stage?: 'job_queue' | 'application_queue'
   eligible: boolean | null
+  matching_score?: number | null
+  reason?: string | null
   pages_filled: number
   final_review: boolean
   stopped?: string
