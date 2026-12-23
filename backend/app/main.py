@@ -195,10 +195,9 @@ class JobQueueBatchCreate(BaseModel):
 
 
 class JobDiscoverRequest(BaseModel):
-    """POST /jobs/discover: fetch open jobs from Greenhouse, Lever,
-    Ashby, Workable, or SmartRecruiters public job board APIs."""
-    provider: str = "auto"
-    company: str = Field(..., min_length=1, max_length=300)
+    """POST /jobs/discover: fetch open jobs from free global job APIs
+    (Remotive, Arbeitnow, The Muse) by keyword and/or location."""
+    provider: str = "all"
     query: str | None = None
     location: str | None = None
     limit: int = Field(default=25, ge=1, le=100)
@@ -419,12 +418,11 @@ def create_application(payload: ApplicationCreate,
 @app.post("/jobs/discover")
 def discover_jobs_endpoint(payload: JobDiscoverRequest,
                            user: User = Depends(get_current_user)):
-    """Discover open jobs via public ATS APIs (Greenhouse, Lever, Ashby,
-    Workable, SmartRecruiters)."""
+    """Discover open jobs via free global job APIs (Remotive, Arbeitnow,
+    The Muse)."""
     try:
         return discover_jobs(
             payload.provider,
-            payload.company,
             query=payload.query,
             location=payload.location,
             limit=payload.limit,

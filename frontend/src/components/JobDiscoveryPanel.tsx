@@ -1,8 +1,8 @@
 /**
- * API-based Job Discovery — fetches open roles from public ATS APIs
- * (Greenhouse, Lever, Ashby, Workable, SmartRecruiters) alongside
- * manual URL input, and forwards selected jobs to the existing
- * Job Queue (eligibility filter) or Application Queue.
+ * Global API-based Job Discovery — searches open roles across free,
+ * no-key public job APIs (Remotive, Arbeitnow, The Muse) by keyword
+ * and/or location, and forwards selected jobs to the Job Queue
+ * (eligibility filter) or Application Queue.
  */
 
 import { useState, type FormEvent } from 'react'
@@ -11,12 +11,10 @@ import { api } from '../api'
 import type { DiscoveredJob, JobBoardProvider } from '../types'
 
 const PROVIDERS: Array<{ value: JobBoardProvider; label: string }> = [
-  { value: 'auto', label: 'Auto-detect from URL' },
-  { value: 'greenhouse', label: 'Greenhouse' },
-  { value: 'lever', label: 'Lever' },
-  { value: 'ashby', label: 'Ashby' },
-  { value: 'workable', label: 'Workable' },
-  { value: 'smartrecruiters', label: 'SmartRecruiters' },
+  { value: 'all', label: 'All sources' },
+  { value: 'remotive', label: 'Remotive' },
+  { value: 'arbeitnow', label: 'Arbeitnow' },
+  { value: 'themuse', label: 'The Muse' },
 ]
 
 interface JobDiscoveryPanelProps {
@@ -28,19 +26,18 @@ export default function JobDiscoveryPanel({
   onSendToJobQueue,
   onSendToAppQueue,
 }: JobDiscoveryPanelProps) {
-  const [provider, setProvider] = useState<JobBoardProvider>('auto')
-  const [company, setCompany] = useState('')
+  const [provider, setProvider] = useState<JobBoardProvider>('all')
   const [query, setQuery] = useState('')
   const [location, setLocation] = useState('')
   const [jobs, setJobs] = useState<DiscoveredJob[]>([])
   const [total, setTotal] = useState<number | null>(null)
+  const [sourceErrors, setSourceErrors] = useState<Record<string, string>>({})
   const [selectedUrls, setSelectedUrls] = useState<Set<string>>(new Set())
 
   const discover = useMutation({
     mutationFn: () =>
       api.discoverJobs({
         provider,
-        company: company.trim(),
         query: query.trim() || undefined,
         location: location.trim() || undefined,
         limit: 25,
@@ -48,13 +45,13 @@ export default function JobDiscoveryPanel({
     onSuccess: (data) => {
       setJobs(data.jobs)
       setTotal(data.total)
+      setSourceErrors(data.errors ?? {})
       setSelectedUrls(new Set())
     },
   })
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault()
-    if (!company.trim()) return
     discover.mutate()
   }
 
@@ -68,24 +65,25 @@ export default function JobDiscoveryPanel({
   }
 
   const selectedList = Array.from(selectedUrls)
+  const errorEntries = Object.entries(sourceErrors)
 
   return (
     <section className="card start-card">
-      <h3 className="card-title">Discover jobs via ATS APIs</h3>
+      <h3 className="card-title">Discover jobs globally</h3>
       <p className="card-sub">
-        Fetch open roles from Greenhouse, Lever, Ashby, Workable, or
-        SmartRecruiters (e.g. <code>gleanwork</code>, <code>canonical</code>,{' '}
-        <code>palantir</code>, <code>langchain</code>, or paste a board URL),
-        then send up to 10 selected jobs to the Job queue or Application queue.
+        Search open roles across free public job APIs —{' '}
+        <strong>Remotive</strong>, <strong>Arbeitnow</strong>, and{' '}
+        <strong>The Muse</strong> (no API key or company slug needed), then
+        send up to 10 selected jobs to the Job queue or Application queue.
       </p>
 
       <form className="start-form" onSubmit={onSubmit}>
         <select
           className="start-input"
-          aria-label="ATS Provider"
+          aria-label="Job Source"
           value={provider}
           onChange={(e) => setProvider(e.target.value as JobBoardProvider)}
-          style={{ maxWidth: '190px' }}
+          style={{ maxWidth: '150px' }}
         >
           {PROVIDERS.map((p) => (
             <option key={p.value} value={p.value}>
@@ -96,44 +94,41 @@ export default function JobDiscoveryPanel({
         <input
           className="start-input"
           type="text"
-          placeholder="Company slug or board URL (e.g. gleanwork)"
-          aria-label="Company slug or board URL"
-          value={company}
-          onChange={(e) => setCompany(e.target.value)}
-        />
-        <button
-          className="btn btn-primary"
-          type="submit"
-          disabled={!company.trim() || discover.isPending}
-        >
-          {discover.isPending ? 'Searching…' : 'Search'}
-        </button>
-      </form>
-
-      <div className="form-row" style={{ marginTop: '0.5rem' }}>
-        <input
-          className="start-input"
-          type="text"
-          placeholder="Keyword filter (e.g. Backend, Python)"
-          aria-label="Keyword filter"
+          placeholder="Role or keyword (e.g. Python Intern, Backend)"
+          aria-label="Role or keyword"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
         <input
           className="start-input"
           type="text"
-          placeholder="Location filter (e.g. Remote, London)"
+          placeholder="Location (e.g. Remote, Berlin)"
           aria-label="Location filter"
           value={location}
           onChange={(e) => setLocation(e.target.value)}
+          style={{ maxWidth: '210px' }}
         />
-      </div>
+        <button
+          className="btn btn-primary"
+          type="submit"
+          disabled={discover.isPending}
+        >
+          {discover.isPending ? 'Searching…' : 'Search'}
+        </button>
+      </form>
 
       {discover.isError && (
         <p className="field-error" role="alert">
           {discover.error instanceof Error
             ? discover.error.message
             : 'Job discovery failed.'}
+        </p>
+      )}
+
+      {errorEntries.length > 0 && (
+        <p className="dim" style={{ marginTop: '0.5rem', fontSize: '0.8rem' }}>
+          Some sources were unavailable:{' '}
+          {errorEntries.map(([src, msg]) => `${src} (${msg})`).join(' · ')}
         </p>
       )}
 
@@ -147,7 +142,7 @@ export default function JobDiscoveryPanel({
 
       {jobs.length > 0 && (
         <>
-          <ul className="queue-list" style={{ maxHeight: '240px', overflowY: 'auto' }}>
+          <ul className="queue-list" style={{ maxHeight: '260px', overflowY: 'auto' }}>
             {jobs.map((job) => {
               const checked = selectedUrls.has(job.url)
               return (
@@ -164,12 +159,15 @@ export default function JobDiscoveryPanel({
                     onClick={(e) => e.stopPropagation()}
                     aria-label={`Select ${job.title}`}
                   />
-                  <span className="queue-url" title={job.title}>
+                  <span className="queue-url" title={`${job.title}${job.company ? ` — ${job.company}` : ''}`}>
                     {job.title}
                   </span>
                   <span className="dim queue-msg">
-                    {[job.location, job.department].filter(Boolean).join(' · ')}
+                    {[job.company, job.location, job.department]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </span>
+                  <span className="chip">{job.provider}</span>
                   <a
                     className="btn btn-ghost btn-small"
                     href={job.url}

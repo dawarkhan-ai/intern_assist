@@ -148,7 +148,7 @@ export const api = {
   cancelRun: (id: string) =>
     request<RunResponse>(`/applications/${id}/cancel`, { method: 'POST' }),
 
-  /** POST /jobs/discover — fetch open jobs from Greenhouse, Lever, Ashby, etc. */
+  /** POST /jobs/discover — search global jobs via Remotive, Arbeitnow, The Muse. */
   discoverJobs: (payload: JobDiscoverRequest) =>
     request<JobDiscoverResponse>('/jobs/discover', {
       method: 'POST',

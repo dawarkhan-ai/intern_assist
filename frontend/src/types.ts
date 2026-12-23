@@ -109,13 +109,7 @@ export interface BatchStartResponse {
   queued: number
 }
 
-export type JobBoardProvider =
-  | 'auto'
-  | 'greenhouse'
-  | 'lever'
-  | 'ashby'
-  | 'workable'
-  | 'smartrecruiters'
+export type JobBoardProvider = 'all' | 'remotive' | 'arbeitnow' | 'themuse'
 
 export interface DiscoveredJob {
   id: string
@@ -130,7 +124,6 @@ export interface DiscoveredJob {
 
 export interface JobDiscoverRequest {
   provider: JobBoardProvider
-  company: string
   query?: string
   location?: string
   limit?: number
@@ -138,9 +131,11 @@ export interface JobDiscoverRequest {
 
 export interface JobDiscoverResponse {
   provider: string
-  company: string
+  query: string
+  location: string
   total: number
   jobs: DiscoveredJob[]
+  errors?: Record<string, string>
 }
 
 /** NEW — response of GET /applications (sessions list). */
