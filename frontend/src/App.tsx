@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { API_URL, api } from './api'
 import { useAuth } from './useAuth'
 import { useRun } from './hooks/useRun'
@@ -47,11 +47,21 @@ export default function App() {
   const [activeJobCheckId, setActiveJobCheckId] = useState<string | null>(null)
 
   const localAI = useLocalAIStatus()
-  // Run the AI bridge for the active Application Queue run, OR for the
-  // active Job Queue eligibility check when no application run is live.
-  const bridgeTargetId =
-    run && !isTerminal(run.status) ? run.id : activeJobCheckId
-  useAIBridge(bridgeTargetId, !!user && !!bridgeTargetId)
+  // TWO bridge consumers — one for the active Application Queue run AND
+  // one for the active Job Queue eligibility check. A single target used
+  // to be enough when the stages were strictly sequential, but the
+  // auto-forward makes them overlap: the moment the first eligible job
+  // starts its (still queued) application run, the bridge switched to it
+  // and the remaining job checks parked their prompts with nobody
+  // polling — each timed out after 90 s and passed the filter as
+  // "skipped → eligible". Serving both targets keeps the Job Queue
+  // filtering real while application runs are live.
+  const appBridgeId = run && !isTerminal(run.status) ? run.id : null
+  useAIBridge(appBridgeId, !!user && !!appBridgeId)
+  useAIBridge(
+    activeJobCheckId,
+    !!user && !!activeJobCheckId && activeJobCheckId !== appBridgeId,
+  )
 
   // The run whose live browser stays pinned to the right side. Kept
   // mounted across tab switches so the VNC stream survives them; a
@@ -77,6 +87,15 @@ export default function App() {
   // opens by itself; when the LAST one finishes the UI resets to the
   // clean start state.
   const [queueIds, setQueueIds] = useState<string[]>([])
+  // Job-check sessions already forwarded into the Application Queue —
+  // the guard MUST live here in App: JobQueueForm unmounts whenever the
+  // user leaves the Run tab, and its ref-based guard reset on remount,
+  // re-forwarding every already-forwarded eligible job as a DUPLICATE
+  // application run on every tab switch.
+  const forwardedJobIdsRef = useRef<Set<string>>(new Set())
+  // Errors from the Job Discovery "send to queue" actions (surfaced as a
+  // card on the Run tab instead of an unhandled promise rejection).
+  const [sendQueueError, setSendQueueError] = useState<string | null>(null)
   const advanceHandledRef = useRef<string | null>(null)
   const activeRunId = run?.id ?? null
   const activeRunStatus = run?.status ?? null
@@ -86,6 +105,44 @@ export default function App() {
   useEffect(() => {
     activeRunIdRef.current = activeRunId
   }, [activeRunId])
+
+  // Auto-forward eligible job checks into the Application Queue — exactly
+  // once per job-check session. The forwarded-set guard lives HERE (App)
+  // on purpose: JobQueueForm unmounts whenever the user leaves the Run
+  // tab, and its component-local ref used to reset on remount — every
+  // already-forwarded eligible job was then re-forwarded as a DUPLICATE
+  // application run on each tab switch.
+  const enqueueEligible = useCallback(
+    (items: Array<{ id: string; url: string }>) => {
+      const fresh = items.filter((item) => {
+        if (forwardedJobIdsRef.current.has(item.id)) return false
+        forwardedJobIdsRef.current.add(item.id)
+        return true
+      })
+      if (fresh.length === 0) return
+      const selected = getSelectedModels()
+      void api
+        .startRunBatch(
+          fresh.map((item) => item.url),
+          {
+            eligibility_model: selected.eligibility,
+            field_matching_model: selected.fieldMatching,
+            skip_eligibility: true,
+          },
+        )
+        .then((data) => {
+          const newIds = data.sessions.map((s) => s.id)
+          setQueueIds((prev) => [...prev, ...newIds])
+          if (newIds.length > 0 && !activeRunIdRef.current) {
+            setRunId(newIds[0])
+          }
+        })
+        .catch(() => {
+          // surface via Application Queue status on next refresh
+        })
+    },
+    [],
+  )
   useEffect(() => {
     if (queueIds.length === 0 || activeRunId === null) return
     if (activeRunStatus === null || !isTerminal(activeRunStatus)) return
@@ -288,6 +345,14 @@ export default function App() {
 
           {tab === 'run' && (
             <>
+              {sendQueueError && (
+                <div className="card error-card" role="alert">
+                  <p>
+                    <strong>Could not send jobs to the queue.</strong>{' '}
+                    {sendQueueError}
+                  </p>
+                </div>
+              )}
               <JobDiscoveryPanel
                 onSendToJobQueue={(urls) => {
                   const selected = getSelectedModels()
@@ -299,7 +364,9 @@ export default function App() {
                       const ids = data.sessions.map((s) => s.id)
                       setJobQueueIds((prev) => [...prev, ...ids])
                       if (ids.length > 0) setActiveJobCheckId(ids[0])
+                      setSendQueueError(null)
                     })
+                    .catch((err: Error) => setSendQueueError(err.message))
                 }}
                 onSendToAppQueue={(urls) => {
                   const selected = getSelectedModels()
@@ -315,7 +382,9 @@ export default function App() {
                       if (newIds.length > 0 && !activeRunIdRef.current) {
                         setRunId(newIds[0])
                       }
+                      setSendQueueError(null)
                     })
+                    .catch((err: Error) => setSendQueueError(err.message))
                 }}
               />
               <JobQueueForm
@@ -325,25 +394,7 @@ export default function App() {
                   if (ids.length > 0) setActiveJobCheckId(ids[0])
                 }}
                 onActiveJobChange={setActiveJobCheckId}
-                onEnqueueEligible={(eligibleUrls) => {
-                  const selected = getSelectedModels()
-                  void api
-                    .startRunBatch(eligibleUrls, {
-                      eligibility_model: selected.eligibility,
-                      field_matching_model: selected.fieldMatching,
-                      skip_eligibility: true,
-                    })
-                    .then((data) => {
-                      const newIds = data.sessions.map((s) => s.id)
-                      setQueueIds((prev) => [...prev, ...newIds])
-                      if (newIds.length > 0 && !activeRunIdRef.current) {
-                        setRunId(newIds[0])
-                      }
-                    })
-                    .catch(() => {
-                      // surface via Application Queue status on next refresh
-                    })
-                }}
+                onEnqueueEligible={enqueueEligible}
               />
               <StartForm
                 onOpenRun={(sessionId) => setRunId(sessionId)}
