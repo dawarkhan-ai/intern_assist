@@ -8,14 +8,12 @@
  *   3. Resume parsing — parseResumeText()
  *
  * Uses the exact best-test prompts and Ollama configurations from
- * ModelEvaluation/temp.txt:
- *   Resume Parsing:
- *     - qwen3.5:2b-q4_K_M          -> test3 (think=false, num_ctx=4096, num_predict=1600)
- *     - llama3.2:1b-instruct-q4_K_M -> test1 (num_ctx=8192)
+ * ModelEvaluation/temp.txt (see frontend/src/lib/prompts/resumeParsing.ts).
  */
 
 import type { AIBridgeTask } from '../types'
 import { getSelectedModels } from './modelConfig'
+import { buildResumePromptConfig } from './prompts/resumeParsing'
 
 export const OLLAMA_URL: string = (
   (import.meta.env.VITE_OLLAMA_URL as string | undefined) ??
@@ -211,89 +209,6 @@ export async function runBridgeTask(task: AIBridgeTask): Promise<string> {
 // Resume parsing (browser-side — exact ModelEvaluation prompts/configs)
 // -----------------------------------------------------------------
 
-const QWEN_RESUME_SYSTEM_PROMPT = `You are a fast, accurate resume parsing engine. Read EVERY page from top to bottom (all sidebars, tables, headers, footers, and last page) and return ONLY a valid JSON object matching this exact schema:
-{
-  "full_name": string or null,
-  "email": string or null,
-  "phone": string or null,
-  "location": string or null,
-  "linkedin": string or null,
-  "github_or_portfolio": string or null,
-  "summary": string or null,
-  "skills": [string],
-  "experience": [
-    {
-      "role": string or null,
-      "company": string or null,
-      "location": string or null,
-      "start_date": string or null,
-      "end_date": string or null,
-      "highlights": [string]
-    }
-  ],
-  "education": [
-    {
-      "degree": string or null,
-      "institution": string or null,
-      "year_or_period": string or null,
-      "grade": string or null
-    }
-  ],
-  "certifications": [string],
-  "projects": [string],
-  "languages": [string]
-}
-
-Critical Rules:
-- full_name: Complete name verbatim (keep accents like é, ü, ç; prefer English/Latin script if bilingual).
-- email: Return ONLY the bare email token with NO spaces or leading icon letters (example: "E  alex@site.com" -> "alex@site.com"; "Email: alex@site.com" -> "alex@site.com"). Keep every dot (.).
-- summary: Clean paragraph text only (do NOT include heading words like "MANIFESTO" or "SUMMARY").
-- experience: Extract EVERY job/appointment starting from the VERY FIRST/NEWEST role under Work/Experience/Career Timeline/Chronology/Academic Appointments (never skip the first role or confuse KPI cards with a job). Keep \`role\` separate from \`company\`; keep full lab+university affiliation for academic roles. Split \`start_date\` and \`end_date\`; ongoing = "Present" (or verbatim "Présent").
-- skills: Extract EVERY specific tool, language, framework, database, cloud, platform, tag, and standard from ALL pages (do NOT stop at page 1 or Research Interests — read all the way to the last-page "Computing Stack" / "Technical Skills"). Split comma, newline, AND "//"-separated lists into atomic items (example: "OFFENSIVE: ToolA // ToolB" -> ["ToolA", "ToolB"]).
-- education: Numeric/academic \`grade\` only (else null; no thesis/advisor text).
-- languages: ONLY explicitly listed human/spoken languages (not programming languages); [] if none listed.
-- Never fabricate. Use null for missing strings and [] for missing arrays. Output pure JSON only.`
-
-const LLAMA_RESUME_SYSTEM_PROMPT = `You are an accurate resume parsing engine.
-Extract information strictly from the provided resume text and return ONLY a valid JSON object matching this exact schema:
-{
-  "full_name": string or null,
-  "email": string or null,
-  "phone": string or null,
-  "location": string or null,
-  "linkedin": string or null,
-  "github_or_portfolio": string or null,
-  "summary": string or null,
-  "skills": [string],
-  "experience": [
-    {
-      "role": string or null,
-      "company": string or null,
-      "location": string or null,
-      "start_date": string or null,
-      "end_date": string or null,
-      "highlights": [string]
-    }
-  ],
-  "education": [
-    {
-      "degree": string or null,
-      "institution": string or null,
-      "year_or_period": string or null,
-      "grade": string or null
-    }
-  ],
-  "certifications": [string],
-  "projects": [string],
-  "languages": [string]
-}
-
-Rules:
-- Copy names, emails, phones, accented/Unicode characters, companies, dates, and degrees verbatim from the text.
-- Do NOT invent, guess, or fabricate any field that is missing in the resume text. Use null for missing strings and [] for missing lists.
-- Ignore watermarks, page numbers, and confidentiality banners.
-- Return pure JSON only (no markdown fences, no commentary).`
-
 function parseJsonBlock(content: string): Record<string, unknown> {
   const trimmed = content.trim()
   try {
@@ -432,39 +347,7 @@ export async function parseResumeText(
   }
   try {
     const model = opts.model ?? getSelectedModels().resumeParsing
-    const normalized = model.trim().toLowerCase()
-
-    let messages: Array<{ role: string; content: string }>
-    let options: Record<string, unknown>
-    let think: boolean | undefined
-
-    if (normalized.startsWith('qwen3.5:2b')) {
-      // Exact ModelEvaluation Test 3 config
-      messages = [
-        { role: 'system', content: QWEN_RESUME_SYSTEM_PROMPT },
-        {
-          role: 'user',
-          content:
-            "Parse EVERY page of this resume into JSON. Ensure bare email (no 'E ' prefix), " +
-            'ALL jobs starting from the first/newest role, and ALL skills including last-page Computing Stack ' +
-            "and '//'-separated toolkit items:\n\n" +
-            rawText,
-        },
-      ]
-      options = { temperature: 0.0, num_ctx: 4096, num_predict: 1600 }
-      think = false
-    } else {
-      // Exact ModelEvaluation Test 1 config (llama3.2:1b-instruct-q4_K_M & custom)
-      messages = [
-        { role: 'system', content: LLAMA_RESUME_SYSTEM_PROMPT },
-        {
-          role: 'user',
-          content: `Parse this resume into the requested JSON schema:\n\n${rawText}`,
-        },
-      ]
-      options = { temperature: 0.0, num_ctx: 8192 }
-      think = undefined
-    }
+    const { messages, options, think } = buildResumePromptConfig(model, rawText)
 
     const content = await ollamaChat(rawText, {
       ...opts,

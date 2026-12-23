@@ -56,6 +56,9 @@ intern_assist/                 # Repository root
 │   │   │   ├── runner.py      # end-to-end run orchestration
 │   │   │   └── ...
 │   │   ├── automation/
+│   │   │   ├── ai_prompts/                            # per-model prompts & Ollama configs
+│   │   │   │   ├── eligibility.py
+│   │   │   │   └── field_matching.py
 │   │   │   ├── job_details/eligibility_checker.py   # bridge → local AI
 │   │   │   └── application/ai_mapper.py             # bridge → local AI
 │   │   ├── routers/           # auth, user_data (+ AI bridge endpoints in main.py)
@@ -66,6 +69,8 @@ intern_assist/                 # Repository root
     ├── src/
     │   ├── lib/localAI.ts             # Ollama client IN the browser
     │   ├── lib/modelConfig.ts         # Per-task model config + ModelEvaluation tables
+    │   ├── lib/prompts/               # per-model prompts & Ollama configs
+    │   │   └── resumeParsing.ts
     │   ├── hooks/useAIBridge.ts       # Relays backend AI tasks to local Ollama
     │   ├── hooks/useLocalAIStatus.ts  # Header chip probes Ollama directly
     │   ├── components/ModelsPanel.tsx # Models tab (per-task model selection)
@@ -299,6 +304,7 @@ calls the Ollama on the same machine directly, so:
 On the user's computer (Windows CMD or any OS):
 
 ```cmd
+ollama pull qwen3:4b-instruct-2507-q4_K_M
 ollama pull qwen3.5:2b-q4_K_M
 ollama pull llama3.2:1b-instruct-q4_K_M
 ```

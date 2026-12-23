@@ -39,16 +39,22 @@ export const TASK_BENCHMARKS: TaskBenchmarkSpec[] = [
       'Extracts structured profile data (name, contact, skills, experience, education) from your uploaded PDF resume.',
     rows: [
       {
+        model: 'qwen3:4b-instruct-2507-q4_K_M',
+        bestTest: 'test2',
+        outPercent: '98.89%',
+        speedScale: '*1.00',
+      },
+      {
         model: 'qwen3.5:2b-q4_K_M',
         bestTest: 'test3',
         outPercent: '95.37%',
-        speedScale: '*1.00',
+        speedScale: '*1.51',
       },
       {
         model: 'llama3.2:1b-instruct-q4_K_M',
         bestTest: 'test1',
         outPercent: '88.62%',
-        speedScale: '*1.81',
+        speedScale: '*2.73',
       },
     ],
   },
@@ -66,6 +72,12 @@ export const TASK_BENCHMARKS: TaskBenchmarkSpec[] = [
         speedScale: '*1.00',
       },
       {
+        model: 'qwen3:4b-instruct-2507-q4_K_M',
+        bestTest: 'test2',
+        outPercent: '91.04%',
+        speedScale: '*0.56',
+      },
+      {
         model: 'llama3.2:1b-instruct-q4_K_M',
         bestTest: 'test1',
         outPercent: '70.40%',
@@ -81,16 +93,22 @@ export const TASK_BENCHMARKS: TaskBenchmarkSpec[] = [
       'Maps remaining application form fields to your candidate profile and resume fields during a run.',
     rows: [
       {
+        model: 'qwen3:4b-instruct-2507-q4_K_M',
+        bestTest: 'test2',
+        outPercent: '90.00%',
+        speedScale: '*1.00',
+      },
+      {
         model: 'qwen3.5:2b-q4_K_M',
         bestTest: 'test3',
         outPercent: '79.05%',
-        speedScale: '*1.00',
+        speedScale: '*0.13',
       },
       {
         model: 'llama3.2:1b-instruct-q4_K_M',
         bestTest: 'test2',
         outPercent: '52.85%',
-        speedScale: '*1.63',
+        speedScale: '*0.20',
       },
     ],
   },
