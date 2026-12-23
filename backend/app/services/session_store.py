@@ -251,20 +251,9 @@ class SessionStore:
 
     def resume_session(self, session_id: str) -> dict:
         """Called from the API after the user finished the manual work."""
-        with self._lock:
-            if session_id not in self._sessions:
-                raise UnknownSessionError(session_id)
-            if self._sessions[session_id]["status"] != AWAITING_MANUAL_ACTION:
-                raise ValueError(
-                    f"Session {session_id} is not awaiting manual action "
-                    f"(status: {self._sessions[session_id]['status']})"
-                )
-            self._outcomes[session_id] = RESUMED
-            self._resume_events[session_id].set()
-        return self.update_session(
+        return self._resume_internal(
             session_id,
-            status=RUNNING,
-            message="Resumed by user — continuing the application flow.",
+            "Resumed by user — continuing the application flow.",
         )
 
     def auto_resume_session(self, session_id: str) -> dict:
@@ -273,22 +262,42 @@ class SessionStore:
         changing — see app/services/interaction_watch.py). Behaves like
         resume_session() but says so in the progress log, so the user
         understands why the run moved on without pressing Resume."""
+        return self._resume_internal(
+            session_id,
+            "Continuing automatically — your action in the "
+            "shared browser was detected.",
+        )
+
+    def _resume_internal(self, session_id: str, message: str) -> dict:
+        """Shared resume path. FIX — the status flip to RUNNING and the
+        wake-up used to happen in TWO separate lock sections: the runner
+        could re-pause (e.g. pause again on the very next page) between
+        them, and the late status=RUNNING then OVERWROTE the new
+        awaiting_manual_action — the session said 'running' while the
+        thread was parked, Resume 409'd and the run wedged until its
+        timeout. Everything now mutates under ONE lock, in the right
+        order: status first, wake-up last."""
         with self._lock:
             if session_id not in self._sessions:
                 raise UnknownSessionError(session_id)
-            if self._sessions[session_id]["status"] != AWAITING_MANUAL_ACTION:
+            session = self._sessions[session_id]
+            if session["status"] != AWAITING_MANUAL_ACTION:
                 raise ValueError(
                     f"Session {session_id} is not awaiting manual action "
-                    f"(status: {self._sessions[session_id]['status']})"
+                    f"(status: {session['status']})"
                 )
+            session["status"] = RUNNING
+            session["last_message"] = message
+            session["events"].append({"at": _now(), "message": message})
+            if len(session["events"]) > MAX_EVENTS_PER_SESSION:
+                del session["events"][:-MAX_EVENTS_PER_SESSION]
+            session["updated_at"] = _now()
+            snapshot = dict(session)
+            snapshot["events"] = list(session["events"])
             self._outcomes[session_id] = RESUMED
             self._resume_events[session_id].set()
-        return self.update_session(
-            session_id,
-            status=RUNNING,
-            message=("Continuing automatically — your action in the "
-                     "shared browser was detected."),
-        )
+        self._mirror(snapshot)
+        return snapshot
 
     def cancel_session(self, session_id: str) -> dict:
         """Cancel a running or paused session. The runner thread wakes up,

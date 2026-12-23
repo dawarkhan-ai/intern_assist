@@ -392,24 +392,26 @@ def create_application(payload: ApplicationCreate,
     """Start filling the application form for a job URL. Returns 202 with
     the new session; the browser opens and progress is visible under
     GET /applications/{id}. Requires a logged-in user — the run reads
-    that user's profile/resume from PostgreSQL and belongs to them."""
+    that user's profile/resume from PostgreSQL and belongs to them.
+
+    The run goes through the SAME one-at-a-time queue as
+    /applications/batch: starting it directly (its own thread) used to
+    run a SECOND browser while a queued run was still automating —
+    exactly what the queue exists to prevent."""
     user_id = str(user.id)
-    session = store.create_session(str(payload.url).strip(), user_id=user_id)
-    thread = threading.Thread(
-        target=_run_in_background,
-        args=(
-            session["url"],
-            session["id"],
-            user_id,
-            payload.eligibility_model,
-            payload.field_matching_model,
-            payload.skip_eligibility,
-        ),
-        daemon=True,
-        name=f"application-{session['id']}",
-    )
-    thread.start()
-    logger.info("Started session %s for user %s (%s)",
+    session = store.create_session(str(payload.url).strip(), user_id=user_id,
+                                    status=QUEUED)
+    _run_queue.put((
+        session["id"],
+        session["url"],
+        user_id,
+        payload.eligibility_model,
+        payload.field_matching_model,
+        payload.skip_eligibility,
+        "application_queue",
+    ))
+    _ensure_queue_worker()
+    logger.info("Queued session %s for user %s (%s)",
                 session["id"], user_id, session["url"])
     return {"session": session}
 
@@ -482,12 +484,20 @@ def create_application_batch(payload: ApplicationBatchCreate,
 
 def _require_access(session_id: str, user: User) -> dict:
     """Common gate: 404 for unknown sessions (with a database-backed
-    fallback for sessions lost to a backend restart), 403 when an
-    owned session is accessed by someone who is not its owner."""
+    fallback for sessions lost to a backend restart), 403 when a session
+    is accessed by someone who is not its owner — for LIVE sessions too,
+    not only the archived mirror (the live branch used to skip the
+    ownership check, so any authenticated user could read/resume/cancel
+    someone else's run and read their AI prompts, which contain that
+    user's full candidate profile)."""
     try:
-        return store.get_session(session_id)
+        session = store.get_session(session_id)
     except UnknownSessionError:
-        pass
+        session = None
+    if session is not None:
+        if not owns_session(session, str(user.id)):
+            raise HTTPException(403, "This run belongs to a different user.")
+        return session
     # Not live any more (restart / finished long ago) — serve the
     # persistent history mirror read-only so the UI can still show it
     # instead of polling 404s forever.

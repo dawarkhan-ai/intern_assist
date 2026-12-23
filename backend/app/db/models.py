@@ -149,7 +149,7 @@ class ProfileInfo(Base):
     location: Mapped[str] = mapped_column(String(255), default="",
                                           nullable=False)
     linkedin: Mapped[str] = mapped_column(String(255), default="",
-                                          nullable=False)
+                                         nullable=False)
     github: Mapped[str] = mapped_column(String(255), default="",
                                         nullable=False)
     portfolio: Mapped[str] = mapped_column(String(255), default="",
@@ -326,7 +326,10 @@ class AIEvaluation(Base):
     eligible: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     matching_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    raw_result: Mapped[dict | None] = mapped_column(
+    # NOTE — the column is Text (the dict is json.dumps'ed on write and
+    # json.loads'ed on read, see repository.py); the annotation matches
+    # the real column type now.
+    raw_result: Mapped[str | None] = mapped_column(
         Text, nullable=True)  # serialised model answer (debug only)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
                                                  default=_utcnow,
