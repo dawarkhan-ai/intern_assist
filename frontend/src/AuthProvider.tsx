@@ -87,7 +87,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (email: string, password: string) => {
       const { access_token } = await api.login(email, password)
       setAuthToken(access_token)
-      applyToken(access_token, await api.me())
+      try {
+        applyToken(access_token, await api.me())
+      } catch (err) {
+        // /auth/me failed — do not leave the orphan bearer token in the
+        // api module: every later request would carry a session the UI
+        // never accepted.
+        setAuthToken(null)
+        throw err
+      }
     },
     [applyToken],
   )
@@ -111,6 +119,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(null)
     setAuthToken(null)
     setUser(null)
+    // Let other modules (e.g. useRun's stored run id) clean up too —
+    // a stale run id of the PREVIOUS user would 403 after the next login.
+    window.dispatchEvent(new Event('intern-assist:logout'))
   }, [])
 
   const value = useMemo<AuthContextValue>(

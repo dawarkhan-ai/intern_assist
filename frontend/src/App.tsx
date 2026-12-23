@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { API_URL, api } from './api'
 import { useAuth } from './useAuth'
 import { useRun } from './hooks/useRun'
@@ -56,12 +57,13 @@ export default function App() {
   // polling — each timed out after 90 s and passed the filter as
   // "skipped → eligible". Serving both targets keeps the Job Queue
   // filtering real while application runs are live.
-  const appBridgeId = run && !isTerminal(run.status) ? run.id : null
-  useAIBridge(appBridgeId, !!user && !!appBridgeId)
-  useAIBridge(
-    activeJobCheckId,
-    !!user && !!activeJobCheckId && activeJobCheckId !== appBridgeId,
-  )
+  //
+  // FIX — the target is no longer just the VIEWED run: opening any
+  // terminal run (History tab, finished queue item) used to stop the
+  // bridge for the still-live application run, whose AI prompts then
+  // timed out into skip verdicts. The consumers are wired up after
+  // queueIds is declared (below) with a fallback to the first
+  // still-running Application Queue session.
 
   // The run whose live browser stays pinned to the right side. Kept
   // mounted across tab switches so the VNC stream survives them; a
@@ -87,6 +89,49 @@ export default function App() {
   // opens by itself; when the LAST one finishes the UI resets to the
   // clean start state.
   const [queueIds, setQueueIds] = useState<string[]>([])
+  // FIX — the auto-advance effect reads the queue through a ref: with
+  // queueIds itself in the deps, an enqueue landing inside the 2 s window
+  // re-ran the effect, CANCELLED the pending timer, and the
+  // advanceHandledRef guard then blocked the re-arm — auto-advance (and
+  // the final clean reset) stalled forever.
+  const queueIdsRef = useRef<string[]>([])
+  useEffect(() => {
+    queueIdsRef.current = queueIds
+  }, [queueIds])
+
+  // The AI-bridge consumers (see the comment at the top). The fallback
+  // poll keeps working even when the user has opened a DIFFERENT
+  // (terminal) run: without it, the live application run's parked AI
+  // prompts had nobody polling them and timed out into skip verdicts.
+  const appQueueQuery = useQuery({
+    queryKey: ['app-queue-bridge', queueIds],
+    queryFn: api.listSessions,
+    enabled: queueIds.length > 0 && !!user,
+    refetchInterval: (query) => {
+      const sessions = query.state.data?.sessions ?? []
+      const anyLive = queueIds.some((id) => {
+        const s = sessions.find((x) => x.id === id)
+        return s !== undefined && !isTerminal(s.status)
+      })
+      return anyLive ? 3000 : false
+    },
+  })
+  const fallbackBridgeId = useMemo(() => {
+    const sessions = appQueueQuery.data?.sessions ?? []
+    for (const id of queueIds) {
+      const s = sessions.find((x) => x.id === id)
+      if (s !== undefined && !isTerminal(s.status)) return id
+    }
+    return null
+  }, [appQueueQuery.data, queueIds])
+  const viewedBridgeId = run && !isTerminal(run.status) ? run.id : null
+  const appBridgeId = viewedBridgeId ?? fallbackBridgeId
+  useAIBridge(appBridgeId, !!user && !!appBridgeId)
+  useAIBridge(
+    activeJobCheckId,
+    !!user && !!activeJobCheckId && activeJobCheckId !== appBridgeId,
+  )
+
   // Job-check sessions already forwarded into the Application Queue —
   // the guard MUST live here in App: JobQueueForm unmounts whenever the
   // user leaves the Run tab, and its ref-based guard reset on remount,
@@ -112,15 +157,20 @@ export default function App() {
   // tab, and its component-local ref used to reset on remount — every
   // already-forwarded eligible job was then re-forwarded as a DUPLICATE
   // application run on each tab switch.
+  //
+  // FIX — ids are marked forwarded only AFTER the batch POST succeeds;
+  // before, a failed request (backend blip / 4xx) was silently swallowed
+  // AND permanently marked as forwarded, so those eligible jobs were
+  // never auto-forwarded again and the user never knew.
   const enqueueEligible = useCallback(
     (items: Array<{ id: string; url: string }>) => {
-      const fresh = items.filter((item) => {
-        if (forwardedJobIdsRef.current.has(item.id)) return false
-        forwardedJobIdsRef.current.add(item.id)
-        return true
-      })
+      const fresh = items.filter(
+        (item) => !forwardedJobIdsRef.current.has(item.id),
+      )
       if (fresh.length === 0) return
       const selected = getSelectedModels()
+      const ids = fresh.map((item) => item.id)
+      ids.forEach((id) => forwardedJobIdsRef.current.add(id))
       void api
         .startRunBatch(
           fresh.map((item) => item.url),
@@ -132,19 +182,24 @@ export default function App() {
         )
         .then((data) => {
           const newIds = data.sessions.map((s) => s.id)
-          setQueueIds((prev) => [...prev, ...newIds])
+          setQueueIds((prev) => Array.from(new Set([...prev, ...newIds])))
           if (newIds.length > 0 && !activeRunIdRef.current) {
             setRunId(newIds[0])
           }
         })
-        .catch(() => {
-          // surface via Application Queue status on next refresh
+        .catch((err: Error) => {
+          // Undo the guard so a later poll can retry the forward, and
+          // surface the failure instead of dropping it silently.
+          ids.forEach((id) => forwardedJobIdsRef.current.delete(id))
+          setSendQueueError(
+            `Forwarding eligible job(s) to the Application Queue failed: ${err.message}`,
+          )
         })
     },
-    [],
+    [setRunId],
   )
   useEffect(() => {
-    if (queueIds.length === 0 || activeRunId === null) return
+    if (activeRunId === null) return
     if (activeRunStatus === null || !isTerminal(activeRunStatus)) return
     // One advance per finished run (the effect re-runs on every poll).
     if (advanceHandledRef.current === activeRunId) return
@@ -155,9 +210,11 @@ export default function App() {
     const timer = window.setTimeout(() => {
       ;(async () => {
         if (activeRunIdRef.current !== activeRunId) return
+        const ids = queueIdsRef.current
+        if (ids.length === 0) return
         try {
           const list = await api.listSessions()
-          const next = queueIds
+          const next = ids
             .filter((id) => id !== activeRunId)
             .find((id) => {
               const session = list.sessions.find((s) => s.id === id)
@@ -178,7 +235,7 @@ export default function App() {
       })()
     }, 2000)
     return () => window.clearTimeout(timer)
-  }, [activeRunId, activeRunStatus, queueIds, dismiss, setRunId])
+  }, [activeRunId, activeRunStatus, dismiss, setRunId])
 
   // Still validating the stored token at startup — avoid flashing the login.
   if (isInitializing && !user) {
@@ -378,7 +435,7 @@ export default function App() {
                     })
                     .then((data) => {
                       const newIds = data.sessions.map((s) => s.id)
-                      setQueueIds((prev) => [...prev, ...newIds])
+                      setQueueIds((prev) => Array.from(new Set([...prev, ...newIds])))
                       if (newIds.length > 0 && !activeRunIdRef.current) {
                         setRunId(newIds[0])
                       }
@@ -390,7 +447,11 @@ export default function App() {
               <JobQueueForm
                 jobQueueIds={jobQueueIds}
                 onJobQueueStart={(ids) => {
-                  setJobQueueIds(ids)
+                  // MERGE, don't replace: replacing dropped earlier
+                  // still-running checks from tracking — they vanished
+                  // from the UI and their AI prompts had no bridge
+                  // consumer, so they timed out into "skipped" verdicts.
+                  setJobQueueIds((prev) => Array.from(new Set([...prev, ...ids])))
                   if (ids.length > 0) setActiveJobCheckId(ids[0])
                 }}
                 onActiveJobChange={setActiveJobCheckId}
@@ -400,12 +461,13 @@ export default function App() {
                 onOpenRun={(sessionId) => setRunId(sessionId)}
                 queueIds={queueIds}
                 onQueueStart={(ids) => {
-                  setQueueIds(ids)
+                  // MERGE for the same reason as the Job Queue ids above.
+                  setQueueIds((prev) => Array.from(new Set([...prev, ...ids])))
                   // Open the FIRST queued session right away — without
                   // this the auto-advance effect never fired for the
                   // initial run (activeRunId stayed null) and the user
                   // had to click a queue item by hand.
-                  if (ids.length > 0) setRunId(ids[0])
+                  if (ids.length > 0 && !activeRunIdRef.current) setRunId(ids[0])
                 }}
               />
 

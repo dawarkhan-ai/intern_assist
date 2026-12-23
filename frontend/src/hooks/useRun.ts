@@ -15,7 +15,7 @@
  * before a login does not stick around after it.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, isTransientError } from '../api'
 import { useAuth } from '../useAuth'
@@ -61,6 +61,18 @@ export function useRun() {
     void queryClient.invalidateQueries({ queryKey: ['run'] })
   }, [userId, queryClient])
 
+  // FIX — a stored run id survived logout: after logging in as a
+  // DIFFERENT user the stale id was polled, answered 403 (permanent) and
+  // the user landed on a "Cannot load this run" banner. AuthProvider
+  // broadcasts a logout event; drop the run id then (an event listener
+  // keeps the React-Compiler lint happy — setState in an effect body is
+  // forbidden).
+  useEffect(() => {
+    const onLogout = () => setRunId(null)
+    window.addEventListener('intern-assist:logout', onLogout)
+    return () => window.removeEventListener('intern-assist:logout', onLogout)
+  }, [])
+
   const runQuery = useQuery({
     queryKey: ['run', runId],
     queryFn: () => api.getRun(runId as string),
@@ -102,11 +114,21 @@ export function useRun() {
     },
   })
 
+  // FIX — dismiss must be STABLE. useMutation returns a fresh object on
+  // every render, so a dismiss defined with [cancelMutation] changed
+  // identity each render and re-ran (and re-armed/cancelled timers of)
+  // every effect that listed it — App's queue auto-advance got its 2 s
+  // timer reset on each unrelated poll render.
+  const cancelRef = useRef(cancelMutation)
+  useEffect(() => {
+    cancelRef.current = cancelMutation
+  }, [cancelMutation])
+
   /** Forget the current run (its history stays in the backend). */
   const dismiss = useCallback(() => {
     setRunId(null)
-    cancelMutation.reset()
-  }, [cancelMutation])
+    cancelRef.current.reset()
+  }, [])
 
   return {
     runId,
