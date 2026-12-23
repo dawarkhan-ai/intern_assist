@@ -22,8 +22,10 @@ import WaitingBanner from './components/WaitingBanner'
 type Tab = 'run' | 'data' | 'models' | 'history'
 
 function AIBridgeRelay({ runId }: { runId: string }) {
-  useAIBridge(runId, true)
-  return null
+  const { lastError } = useAIBridge(runId, true)
+  return lastError ? (
+    <p className="field-error" role="alert">Local AI relay: {lastError}</p>
+  ) : null
 }
 
 export default function App() {

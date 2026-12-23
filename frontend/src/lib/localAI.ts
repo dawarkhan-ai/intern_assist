@@ -14,6 +14,7 @@
 import type { AIBridgeTask } from '../types'
 import { getSelectedModels } from './modelConfig'
 import { buildResumePromptConfig } from './prompts/resumeParsing'
+import { assertSingleGpuModel, getLoadedModels, runExclusive } from './ollamaExecution'
 
 export const OLLAMA_URL: string = (
   (import.meta.env.VITE_OLLAMA_URL as string | undefined) ??
@@ -33,6 +34,8 @@ export interface LocalAIStatus {
   missingModels?: string[]
   /** Human-readable reason when not reachable or model missing. */
   detail?: string
+  gpuModels?: string[]
+  gpuCheckError?: string
 }
 
 async function isModelPulled(model: string): Promise<boolean> {
@@ -91,6 +94,15 @@ export async function checkLocalAI(modelsToCheck?: string[]): Promise<LocalAISta
       modelsStatus[m] = ok
       if (!ok) missingModels.push(m)
     }
+    let gpuModels: string[] | undefined
+    let gpuCheckError: string | undefined
+    try {
+      gpuModels = (await getLoadedModels(OLLAMA_URL))
+        .filter((model) => model.size_vram > 0)
+        .map((model) => model.name)
+    } catch (error) {
+      gpuCheckError = error instanceof Error ? error.message : 'GPU usage unavailable.'
+    }
 
     if (missingModels.length > 0) {
       return {
@@ -99,6 +111,8 @@ export async function checkLocalAI(modelsToCheck?: string[]): Promise<LocalAISta
         url: OLLAMA_URL,
         modelsStatus,
         missingModels,
+        gpuModels,
+        gpuCheckError,
         detail: `Model(s) not pulled yet: ${missingModels.join(', ')} — run: ollama pull ${missingModels[0]}`,
       }
     }
@@ -109,6 +123,8 @@ export async function checkLocalAI(modelsToCheck?: string[]): Promise<LocalAISta
       url: OLLAMA_URL,
       modelsStatus,
       missingModels: [],
+      gpuModels,
+      gpuCheckError,
     }
   } catch {
     return {
@@ -130,6 +146,7 @@ export interface ChatOptions {
   think?: boolean | null
   format?: string | null
   timeoutMs?: number
+  signal?: AbortSignal
 }
 
 /** One POST /api/chat round-trip. Returns the raw message content. */
@@ -137,6 +154,15 @@ export async function ollamaChat(
   prompt: string,
   opts: ChatOptions = {},
 ): Promise<string> {
+  const model = opts.model ?? getSelectedModels().resumeParsing
+  return runExclusive(OLLAMA_URL, async () => {
+    const loaded = await getLoadedModels(OLLAMA_URL)
+    assertSingleGpuModel(loaded, model)
+    return performOllamaChat(prompt, { ...opts, model })
+  }, opts.signal)
+}
+
+async function performOllamaChat(prompt: string, opts: ChatOptions): Promise<string> {
   const controller = new AbortController()
   const timer = setTimeout(
     () => controller.abort(),
@@ -151,6 +177,7 @@ export async function ollamaChat(
           ? opts.messages
           : [{ role: 'user', content: prompt }],
       stream: false,
+      keep_alive: 0,
       format: opts.format ?? 'json',
       options: opts.options ?? { temperature: 0, num_ctx: 8192 },
     }
@@ -162,7 +189,9 @@ export async function ollamaChat(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: controller.signal,
+      signal: opts.signal
+        ? AbortSignal.any([controller.signal, opts.signal])
+        : controller.signal,
     })
     if (!res.ok) {
       throw new Error(`Ollama answered HTTP ${res.status} for /api/chat`)
@@ -187,7 +216,7 @@ export async function ollamaChat(
 
 /** AI bridge relay: run the backend's parked task on the user's local
  *  Ollama using the task's model, messages, options, and think mode. */
-export async function runBridgeTask(task: AIBridgeTask): Promise<string> {
+export async function runBridgeTask(task: AIBridgeTask, signal?: AbortSignal): Promise<string> {
   const selected = getSelectedModels()
   const fallbackModel =
     task.kind === 'eligibility'
@@ -202,6 +231,7 @@ export async function runBridgeTask(task: AIBridgeTask): Promise<string> {
     options: task.options ?? undefined,
     think: task.think ?? undefined,
     format: task.format ?? 'json',
+    signal,
   })
 }
 

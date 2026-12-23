@@ -40,6 +40,7 @@ export function useAIBridge(runId: string | null, active: boolean) {
   useEffect(() => {
     if (!runId || !active) return
     let stopped = false
+    const controller = new AbortController()
 
     const loop = async () => {
       while (!stopped) {
@@ -49,13 +50,15 @@ export function useAIBridge(runId: string | null, active: boolean) {
         }
         inFlight.current = true
         let hadTask = false
+        let failed = false
         try {
           const data = await api.nextAiTask(runId)
           const task: AIBridgeTask | null = data.task
           if (task) {
             hadTask = true
             // 1–2. local inference on the user's machine
-            const answer = await runBridgeTask(task)
+            const answer = await runBridgeTask(task, controller.signal)
+            if (stopped) return
             // 3. deliver the raw reply back to the backend
             await api.answerAiTask(runId, {
               task_id: task.id,
@@ -64,6 +67,8 @@ export function useAIBridge(runId: string | null, active: boolean) {
             setLastError(null)
           }
         } catch (err) {
+          if (stopped) return
+          failed = true
           const message =
             err instanceof Error ? err.message : String(err)
           setLastError(message)
@@ -73,13 +78,14 @@ export function useAIBridge(runId: string | null, active: boolean) {
         }
         // Right after answering, check for the next task quickly;
         // otherwise idle-poll so an idle run costs almost nothing.
-        await sleep(hadTask ? BREATH_AFTER_TASK_MS : POLL_INTERVAL_MS)
+        await sleep(hadTask && !failed ? BREATH_AFTER_TASK_MS : POLL_INTERVAL_MS)
       }
     }
 
     void loop()
     return () => {
       stopped = true
+      controller.abort()
     }
   }, [runId, active])
 

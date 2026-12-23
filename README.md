@@ -349,7 +349,23 @@ a hosted HTTPS frontend, open the app over HTTP locally or use a
 browser that allows loopback requests; the rest of the app keeps
 working (AI steps are skipped with a warning).
 
-### 6.4 How the run-time inference works (AI bridge)
+### 6.4 GPU model usage
+
+The frontend serializes its Ollama chat requests and requests
+`keep_alive: 0` so the model can unload after each response. Before each
+chat it checks `/api/ps` and waits for the user to retry if a different
+GPU-loaded model is present. The Models tab shows the GPU-loaded models
+reported by Ollama. A failed GPU check prevents the chat request.
+
+Web Locks coordinate tabs on the same origin where supported. Browsers
+without Web Locks serialize requests within each tab only. Other
+applications can still send requests to Ollama. For a server-wide limit,
+set `OLLAMA_MAX_LOADED_MODELS=1` before starting Ollama and restart it.
+See the [Ollama FAQ](https://docs.ollama.com/faq) for server settings and
+the [running-models API](https://docs.ollama.com/api/ps) for reported fields.
+Unloading after each request can increase model reload time.
+
+### 6.5 How the run-time inference works (AI bridge)
 
 During a run the backend builds the prompts exactly as before, but
 parks them in the AI broker (`backend/app/services/ai_broker.py`) and
@@ -559,6 +575,7 @@ From the repository root, run the frontend checks in PowerShell.
 ```powershell
 cd frontend
 npm.cmd ci
+npm.cmd test
 npm.cmd run build
 npm.cmd run lint
 cd ..

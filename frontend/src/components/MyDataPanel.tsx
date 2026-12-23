@@ -80,9 +80,10 @@ export default function MyDataPanel() {
 
   const saveProfile = useMutation({
     mutationFn: (next: CandidateProfile) => api.putProfile(next as Record<string, unknown>),
-    onSuccess: () => {
+    onSuccess: (data, submitted) => {
+      queryClient.setQueryData(['profile'], data)
+      setProfileDraft((current) => current === submitted ? null : current)
       setProfileMsg('Saved ✓')
-      void queryClient.invalidateQueries({ queryKey: ['profile'] })
     },
     onError: (error: Error) => setProfileMsg(guardError(error)),
   })
@@ -95,11 +96,13 @@ export default function MyDataPanel() {
       const meta = await api.uploadResume(file)
       const { raw_text, error: textErr } = await api.getResumeText()
       if (textErr) throw new Error(textErr)
-      if (raw_text) {
+      if (raw_text.trim()) {
         const { resume, error } = await parseResumeText(raw_text)
         if (error) throw new Error(error)
-        setProfileDraft(profileFromResume(resume, storedProfile))
+        setProfileDraft((current) => profileFromResume(resume, current ?? storedProfile))
         setProfileMsg('Profile auto-filled from your PDF — review and press Save.')
+      } else {
+        throw new Error('No text found in the uploaded PDF. The file was saved.')
       }
       return meta
     },
@@ -120,7 +123,7 @@ export default function MyDataPanel() {
       }
       const { resume, error } = await parseResumeText(raw_text)
       if (error) throw new Error(error)
-      setProfileDraft(profileFromResume(resume, storedProfile))
+      setProfileDraft((current) => profileFromResume(resume, current ?? storedProfile))
       setProfileMsg('Profile auto-filled from your PDF — review and press Save.')
       return resume
     },

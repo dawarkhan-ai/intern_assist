@@ -254,9 +254,9 @@ export default function ProfileForm({ value, onChange }: ProfileFormProps) {
                 <input value={item.name ?? ''}
                        onChange={(e) => updateRow<ProjectItem>('projects', i, 'name', e.target.value)} /></label>
               <label className="field"><span>Technologies (comma-separated)</span>
-                <input value={(item.technologies ?? []).join(', ')}
-                       onChange={(e) => updateRow<ProjectItem>('projects', i, 'technologies',
-                         e.target.value.split(',').map((t) => t.trim()).filter(Boolean))} /></label>
+                <TechnologyInput value={item.technologies ?? []}
+                  onChange={(technologies) =>
+                    updateRow<ProjectItem>('projects', i, 'technologies', technologies)} /></label>
               <label className="field form-grid-full"><span>Description</span>
                 <textarea className="text-editor" rows={2} value={item.description ?? ''}
                           onChange={(e) => updateRow<ProjectItem>('projects', i, 'description', e.target.value)} /></label>
@@ -328,6 +328,30 @@ export default function ProfileForm({ value, onChange }: ProfileFormProps) {
           set('application_answers', { ...p.application_answers, [question]: answer })} />
       </fieldset>
     </div>
+  )
+}
+
+// Keep the typed text while editing so commas and spaces can be entered.
+function TechnologyInput({ value, onChange }: {
+  value: string[]
+  onChange: (value: string[]) => void
+}) {
+  const [editing, setEditing] = useState(false)
+  const [text, setText] = useState('')
+  return (
+    <input
+      value={editing ? text : value.join(', ')}
+      onFocus={() => {
+        setText(value.join(', '))
+        setEditing(true)
+      }}
+      onChange={(event) => {
+        const next = event.target.value
+        setText(next)
+        onChange(next.split(',').map((item) => item.trim()).filter(Boolean))
+      }}
+      onBlur={() => setEditing(false)}
+    />
   )
 }
 

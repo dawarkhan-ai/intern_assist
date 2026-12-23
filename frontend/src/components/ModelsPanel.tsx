@@ -44,7 +44,7 @@ export default function ModelsPanel({ localAI }: ModelsPanelProps) {
         <p className="card-sub">
           All AI tasks run on <strong>your own computer</strong> via Ollama (
           <code>{OLLAMA_URL}</code>). Choose a model for each task below using
-          the benchmark results from <code>ModelEvaluation/temp.txt</code>.
+          the benchmark results shown below.
           Each evaluated model automatically uses its best-tested prompt and
           Ollama configuration.
         </p>
@@ -60,6 +60,14 @@ export default function ModelsPanel({ localAI }: ModelsPanelProps) {
               : 'Checking Ollama…'}
           </span>
           {localAI?.detail && <span className="dim">{localAI.detail}</span>}
+          {localAI?.gpuModels && (
+            <span className={localAI.gpuModels.length > 1 ? 'chip chip-error' : 'dim'}>
+              GPU-loaded models: {localAI.gpuModels.join(', ') || 'none'}
+            </span>
+          )}
+          {localAI?.gpuCheckError && (
+            <span className="field-error">{localAI.gpuCheckError}</span>
+          )}
           {savedMsg && <span className="parse-ok">{savedMsg}</span>}
         </div>
       </section>
