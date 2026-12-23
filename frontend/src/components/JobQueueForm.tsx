@@ -16,6 +16,12 @@ import type { Run } from '../types'
 
 const MAX_URLS = 10
 
+/** One eligible job check to forward into the Application Queue. */
+interface EligibleJobItem {
+  id: string
+  url: string
+}
+
 interface JobQueueFormProps {
   /** Ids of currently tracked Job Queue sessions. */
   jobQueueIds: string[]
@@ -23,8 +29,9 @@ interface JobQueueFormProps {
   onJobQueueStart: (ids: string[]) => void
   /** Called when the currently active (non-terminal) job check changes. */
   onActiveJobChange?: (id: string | null) => void
-  /** Called with eligible job URLs to forward into the Application Queue. */
-  onEnqueueEligible: (urls: string[]) => void
+  /** Called with eligible job checks to forward into the Application
+   *  Queue — one item per job-check session (App dedupes by id). */
+  onEnqueueEligible: (items: EligibleJobItem[]) => void
 }
 
 export default function JobQueueForm({
@@ -90,20 +97,25 @@ export default function JobQueueForm({
 
   // Auto-pass newly eligible jobs to the Application Queue once each,
   // and advance the AI bridge target to the next non-terminal job check.
+  // A SKIPPED check (local AI unavailable → the backend answered with
+  // the skip verdict) is NOT auto-forwarded: the filter stage must not
+  // wave jobs through unchecked. The user can still forward them by hand
+  // from the Application Queue input.
   useEffect(() => {
     const nextActive =
       tracked.find((s) => !isTerminal(s.status))?.id ?? null
     onActiveJobChange?.(nextActive)
 
-    const newlyEligible: string[] = []
+    const newlyEligible: EligibleJobItem[] = []
     for (const session of tracked) {
       if (
         isTerminal(session.status) &&
         session.result?.eligible === true &&
+        session.result?.skipped !== true &&
         !forwardedRef.current.has(session.id)
       ) {
         forwardedRef.current.add(session.id)
-        newlyEligible.push(session.url)
+        newlyEligible.push({ id: session.id, url: session.url })
       }
     }
     if (newlyEligible.length > 0) {
@@ -186,15 +198,18 @@ export default function JobQueueForm({
         <ul className="queue-list queue-live">
           {tracked.map((session) => {
             const elig = session.result?.eligible
+            const skipped = session.result?.skipped === true
             const score = session.result?.matching_score
             return (
               <li key={session.id} className="queue-item">
                 <span className={`status-chip status-${session.status}`}>
-                  {elig === true
-                    ? `Eligible${score != null ? ` (${score})` : ''}`
-                    : elig === false
-                      ? `Filtered out${score != null ? ` (${score})` : ''}`
-                      : STATUS_LABELS[session.status] ?? session.status}
+                  {skipped
+                    ? 'Check skipped (AI unavailable)'
+                    : elig === true
+                      ? `Eligible${score != null ? ` (${score})` : ''}`
+                      : elig === false
+                        ? `Filtered out${score != null ? ` (${score})` : ''}`
+                        : STATUS_LABELS[session.status] ?? session.status}
                 </span>
                 <span className="queue-url" title={session.url}>
                   {shortUrl(session.url)}
