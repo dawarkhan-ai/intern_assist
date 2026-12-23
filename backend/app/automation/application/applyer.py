@@ -25,7 +25,8 @@ from app.automation.application.app_utility import (
 def run_application_flow(page, candidate_profile, logger,
                          resume_path=None, max_pages=15,
                          interact_cb=None, model=None, context=None,
-                         listing_page=None, session_id=None):
+                         listing_page=None, session_id=None,
+                         cancel_check=None):
     def _pause(message):
         if interact_cb is not None:
             # Raises ApplicationCancelled on cancel/timeout — a cancelled
@@ -106,6 +107,12 @@ def run_application_flow(page, candidate_profile, logger,
     saw_form = False
 
     for page_no in range(1, max_pages + 1):
+        # NEW — honour a cancel while the flow is ACTIVELY filling. The
+        # runner's stage-boundary checks never ran during the page loop,
+        # so a cancelled multi-page fill kept scraping and clicking Next
+        # until the next manual pause (or the end of the form).
+        if cancel_check is not None and cancel_check():
+            raise ApplicationCancelled("Cancelled by user.")
         logger.info("=========== PAGE %d/%d ===========", page_no, max_pages)
         try:
             # 0. Follow the form into a new tab when it moved there.
@@ -194,13 +201,24 @@ def run_application_flow(page, candidate_profile, logger,
             logger.info("Matching completed.")
 
             # 3. Autofill (resume only when the upload widget exists).
-            resume_available = bool(
-                (parsed_output.get("resume_upload") or {}).get("available")
-            )
+            resume_upload_info = parsed_output.get("resume_upload") or {}
+            resume_available = bool(resume_upload_info.get("available"))
+            # The scraper computed the EXACT file-input selector of THIS
+            # page's resume widget — thread it into the filler so that on
+            # forms with several uploads (resume + portfolio + …) the
+            # resume does not go to the first generic input[type=file].
+            resume_cfg = {
+                "scraped_resume_file_input": (
+                    (resume_upload_info.get("file_input") or {}).get("selector")
+                    or None
+                ),
+                "resume_required": bool(resume_upload_info.get("required")),
+            }
             status = fill(
                 page,
                 mapped_output,
-                resume_path if resume_available else None
+                resume_path if resume_available else None,
+                config=resume_cfg,
             )
             logger.info("Auto filling done.")
 

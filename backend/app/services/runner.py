@@ -292,8 +292,19 @@ def run_job_eligibility_check(
                     model=chosen_elig_model,
                     session_id=session_id,
                 )
+                # Persist the AI verdict (never raises; skipped silently
+                # when Neon is unavailable). A SKIPPED verdict must be
+                # stored as eligible=NULL ("the gate never ran"), not as
+                # eligible=true — GET /me/evaluations used to show
+                # AI-unavailable checks as a pass.
                 db_service.record_evaluation(
-                    user_id, session_id, url, chosen_elig_model, eligibility_result,
+                    user_id, session_id, url, chosen_elig_model,
+                    (
+                        {**eligibility_result, "eligible": None}
+                        if isinstance(eligibility_result, dict)
+                        and eligibility_result.get("skipped")
+                        else eligibility_result
+                    ),
                 )
                 _check_cancelled()
 
@@ -544,9 +555,16 @@ def run_job_application(url: str, session_id: str | None = None,
                     logger.info("Eligibility check done.")
 
                     # Persist the AI verdict (never raises; skipped silently
-                    # when Neon is unavailable).
+                    # when Neon is unavailable). A SKIPPED verdict is stored as
+                    # eligible=NULL — the gate never actually ran.
                     db_service.record_evaluation(
-                        user_id, session_id, url, chosen_elig_model, eligibility_result,
+                        user_id, session_id, url, chosen_elig_model,
+                        (
+                            {**eligibility_result, "eligible": None}
+                            if isinstance(eligibility_result, dict)
+                            and eligibility_result.get("skipped")
+                            else eligibility_result
+                        ),
                     )
 
                     _check_cancelled()
@@ -607,7 +625,10 @@ def run_job_application(url: str, session_id: str | None = None,
                 # never upload it.
                 try:
                     resume_path = str(storage.resume_pdf_path(user_id=user_id))
-                except storage.StorageError as exc:
+                except (storage.StorageError, OSError) as exc:
+                    # StorageError AND plain OSError: the cache write can
+                    # fail with one too, and a missing PDF must not kill
+                    # runs that never upload it.
                     logger.warning("%s — resume upload will be skipped.", exc)
                     resume_path = None
                 run_application_flow(
@@ -621,6 +642,14 @@ def run_job_application(url: str, session_id: str | None = None,
                     context=context,
                     listing_page=listing_page,
                     session_id=session_id,
+                    # NEW — honour a cancel while the flow is ACTIVELY
+                    # filling: before, is_cancelled was only checked at
+                    # stage boundaries, so a cancel during a multi-page
+                    # fill kept clicking Next through the whole form.
+                    cancel_check=(
+                        (lambda: store.is_cancelled(session_id))
+                        if session_id else None
+                    ),
                 )
                 summary["final_review"] = True
                 logger.info("Application flow finished at the Submit step.")
