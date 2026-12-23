@@ -14,7 +14,11 @@ export default function LogsPanel({ events, isLive }: LogsPanelProps) {
   useEffect(() => {
     const list = listRef.current
     if (list) list.scrollTop = list.scrollHeight
-  }, [events.length])
+    // FIX — key on the LAST event, not events.length: the backend caps
+    // the event list at 300 and trims from the front, so the length
+    // froze at 300 while new events kept arriving and the auto-scroll
+    // stopped working on long runs.
+  }, [events.length, events])
 
   return (
     <section className="card logs-card">

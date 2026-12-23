@@ -4,6 +4,7 @@
  * in-memory live view.
  */
 
+import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api'
 import { isAuthError, useAuth } from '../useAuth'
@@ -19,8 +20,16 @@ export default function HistoryPanel({ onOpenRun }: { onOpenRun?: (sessionId: st
     queryFn: api.getHistory,
   })
 
+  // FIX — logout must NEVER be called during render (setState in another
+  // component's render phase → React warning / render loop); it moved
+  // into an effect keyed on the error.
+  useEffect(() => {
+    if (historyQuery.error && isAuthError(historyQuery.error)) {
+      logout()
+    }
+  }, [historyQuery.error, logout])
+
   if (historyQuery.error && isAuthError(historyQuery.error)) {
-    logout()
     return null
   }
 
