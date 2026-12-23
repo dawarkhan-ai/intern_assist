@@ -19,6 +19,7 @@ from app.automation.ai_prompts.field_matching import (
 )
 from app.services import ai_broker
 from app.services.session_store import store
+from app.automation.application.field_values import field_intent, profile_value
 
 logger = logging.getLogger("autofill")
 
@@ -75,10 +76,14 @@ def _resolve_profile_path(mapped_path: str | None, mapping_type: str | None,
     """Resolve a ModelEvaluation schema path (e.g. 'full_name',
     'location (city)', 'experience[0].company') to an actual candidate
     value from ``candidate_profile``, or None when unmapped."""
-    if not mapped_path or mapping_type in ("unmapped_custom", "boolean_check", "file_upload"):
+    if not mapped_path or mapping_type not in ("direct", "derived", "array_item"):
         return None
 
     norm = re.sub(r"\s+", " ", str(mapped_path).strip().lower())
+    if re.match(r"^(experience|education)\[\d+\]\.", norm) and mapping_type != "array_item":
+        return None
+    if mapping_type == "array_item" and not re.match(r"^(experience|education)\[\d+\]\.", norm):
+        return None
     if norm in ("", "null", "none", "n/a", "unmapped", "unmapped_custom"):
         return None
 
@@ -465,6 +470,8 @@ def ai_map(remaining_fields, candidate_profile,
     llm_candidates = []
     llm_field_ids: dict[int, str] = {}
     for index, field in enumerate(website_fields, start=1):
+        if field_intent(field) is not None:
+            continue
         label = str(field.get("label") or "")
         field_type = (field.get("type") or "").lower()
         label_lower = label.lower()
@@ -620,6 +627,14 @@ def ai_map(remaining_fields, candidate_profile,
         # ======================================
         # 9. PERSONAL / LEGAL DECLARATIONS
         # ======================================
+
+        elif field_intent(field) is not None:
+            intent = field_intent(field)
+            value = profile_value(intent, candidate_profile, field)
+            if value is None:
+                manual_required = True
+            else:
+                value_source = "candidate_application_answers" if intent == "written_answer" else "candidate_profile"
 
         elif requires_manual_answer(field):
 

@@ -37,6 +37,15 @@ def fill(page, mapped_output, resume_path=None, config=None):
         value = field.get("value")
         return value.strip() if isinstance(value, str) else value
 
+    def text_value(value):
+        if isinstance(value, list):
+            if any(isinstance(item, (dict, list)) for item in value):
+                raise ValueError("Structured values cannot be filled as text.")
+            return ", ".join(str(item).strip() for item in value if str(item).strip())
+        if isinstance(value, dict):
+            raise ValueError("Structured values cannot be filled as text.")
+        return str(value)
+
     def get_phone_parts(fields):
 
         for item in fields:
@@ -1091,11 +1100,12 @@ def fill(page, mapped_output, resume_path=None, config=None):
 
                 locator.click()
 
-                locator.fill(str(value))
+                formatted_value = text_value(value)
+                locator.fill(formatted_value)
 
                 actual = locator.inner_text() or ""
 
-                if app_ut._norm(actual) != app_ut._norm(str(value)):
+                if app_ut._norm(actual) != app_ut._norm(formatted_value):
 
                     raise RuntimeError(
                         f"Verification mismatch: expected={value!r}, actual={actual!r}"
@@ -1130,7 +1140,7 @@ def fill(page, mapped_output, resume_path=None, config=None):
                         "Field is disabled."
                     )
 
-                final_value = value
+                final_value = text_value(value)
 
                 # Phone splitting — alias-aware: any phone-ish label
                 # ("Mobile number", "Contact no…") paired with a

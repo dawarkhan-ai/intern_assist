@@ -1,0 +1,93 @@
+import unittest
+
+from app.automation.application.ai_mapper import _resolve_profile_path, ai_map
+from app.automation.application.app_utility import merge
+from app.automation.application.rule_mapper import rule_map
+
+
+class FieldMappingTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = {
+            "personal_information": {"full_name": "Aarav Mehta"},
+            "summary": "Computer science student.",
+            "skills": ["Python", "SQL", "React"],
+            "experience": [{"role": "Software Intern", "company": "Example Labs", "duration": "2024"}],
+            "education": [{"degree": "BSc Computer Science", "institution": "Example University", "year": "2024"}],
+            "application_answers": {},
+        }
+
+    def test_known_fields_and_written_answer(self):
+        fields = [{"id": str(i), "label": label, "type": "text", "required": True}
+                  for i, label in enumerate(("Most recent job title", "Most recent employer", "University name",
+                                             "Degree earned", "Graduation year", "Technical skills",
+                                             "Why do you want to work here?"))]
+        rules, remaining = rule_map(fields, self.profile)
+        self.assertIsNone(remaining)
+        self.assertEqual([f["value"] for f in rules["fields"]],
+                         ["Software Intern", "Example Labs", "Example University", "BSc Computer Science",
+                          "2024", "Python, SQL, React", None])
+        self.assertTrue(rules["fields"][-1]["manual_required"])
+        self.assertEqual(len(merge(rules)["manual_required_fields"]), 1)
+
+    def test_saved_written_answer(self):
+        self.profile["application_answers"]["motivation"] = "My saved answer"
+        result, _ = rule_map([{"id": "motivation", "label": "Why do you want to work here?", "type": "textarea"}], self.profile)
+        self.assertEqual(result["fields"][0]["value"], "My saved answer")
+
+    def test_bio_and_certification_names(self):
+        self.profile["certifications"] = [{"name": "Cloud Certificate"}, {"name": "SQL Certificate"}]
+        fields = [{"id": "bio", "label": "Brief professional bio"},
+                  {"id": "certs", "label": "Relevant certifications"}]
+        result, remaining = rule_map(fields, self.profile)
+        self.assertIsNone(remaining)
+        self.assertEqual([f["value"] for f in result["fields"]],
+                         ["Computer science student.", "Cloud Certificate, SQL Certificate"])
+
+    def test_expected_salary_never_uses_summary(self):
+        fields = [{"id": "salary", "label": "Expected salary", "type": "text"}]
+        result, remaining = rule_map(fields, self.profile)
+        self.assertIsNone(remaining)
+        self.assertIsNone(result["fields"][0]["value"])
+        self.profile["salary_expectation"] = "50000"
+        result, _ = rule_map(fields, self.profile)
+        self.assertEqual(result["fields"][0]["value"], "50000")
+
+    def test_open_questions_and_target_roles_do_not_use_profile_summary_or_history(self):
+        fields = [{"id": str(i), "label": label, "type": "text"} for i, label in enumerate(
+            ("What makes you a good fit?", "Describe your leadership experience", "Job title you are applying for"))]
+        result, remaining = rule_map(fields, self.profile)
+        self.assertIsNone(remaining)
+        self.assertTrue(all(f["value"] is None for f in result["fields"]))
+
+    def test_current_employer_requires_active_role(self):
+        fields = [{"id": "employer", "label": "Current employer", "type": "text"}]
+        result, remaining = rule_map(fields, self.profile)
+        self.assertIsNone(remaining)
+        self.assertIsNone(result["fields"][0]["value"])
+        self.profile["experience"][0]["duration"] = "2024 - Present"
+        result, _ = rule_map(fields, self.profile)
+        self.assertEqual(result["fields"][0]["value"], "Example Labs")
+
+    def test_ai_direct_call_uses_known_fields(self):
+        result = ai_map({"fields": [{"id": "title", "label": "Most recent job title", "type": "text"},
+                                    {"id": "why", "label": "Why do you want to work here?", "type": "textarea"}]}, self.profile)
+        self.assertEqual(result["fields"][0]["value"], "Software Intern")
+        self.assertIsNone(result["fields"][1]["value"])
+
+    def test_invalid_mapping_types_are_rejected(self):
+        self.assertIsNone(_resolve_profile_path("experience[0].role", "direct", self.profile))
+        self.assertIsNone(_resolve_profile_path("summary", "array_item", self.profile))
+        self.assertEqual(_resolve_profile_path("experience[0].role", "array_item", self.profile), "Software Intern")
+
+    def test_select_must_match_options(self):
+        field = {"id": "degree", "label": "Degree", "type": "select",
+                 "options": [{"value": "BSC", "label": "BSc Computer Science"}]}
+        result, _ = rule_map([field], self.profile)
+        self.assertEqual(result["fields"][0]["value"], "BSC")
+        field["options"] = [{"value": "MSC", "label": "MSc Mathematics"}]
+        result, _ = rule_map([field], self.profile)
+        self.assertIsNone(result["fields"][0]["value"])
+
+
+if __name__ == "__main__":
+    unittest.main()

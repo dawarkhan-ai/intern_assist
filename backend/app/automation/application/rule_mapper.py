@@ -1,5 +1,6 @@
 import json
 import app.automation.application.app_utility as app_ut
+from app.automation.application.field_values import field_intent, profile_value
 
 
 def rule_map(fields, candidate_profile):
@@ -9,6 +10,8 @@ def rule_map(fields, candidate_profile):
 
     if isinstance(candidate_profile, str):
         candidate_profile = json.loads(candidate_profile)
+    if not isinstance(candidate_profile, dict):
+        candidate_profile = {}
 
     if not isinstance(fields, list):
         raise TypeError("fields must be a list")
@@ -160,6 +163,7 @@ def rule_map(fields, candidate_profile):
         manual_reason = None
 
         required = app_ut.is_required(field)
+        intent = field_intent(field)
 
         # canonical_key was built with `or` short-circuiting, so a
         # meaningless id ("cl", "f1", "txt1") shadowed the label entirely
@@ -245,6 +249,18 @@ def rule_map(fields, candidate_profile):
         # ==========================================
         # MANUAL DECLARATIONS
         # ==========================================
+
+        elif intent is not None and (intent in ("written_answer", "salary_expectation") or not app_ut.requires_manual_answer(field)):
+            value = profile_value(intent, candidate_profile, field)
+            value_source = "candidate_application_answers" if intent == "written_answer" else "candidate_profile"
+            options = field.get("options") or []
+            if value is not None and field_type in (app_ut._SELECT_TYPES | app_ut._CHOICE_TYPES):
+                option = app_ut.match_option(options, value)
+                value = (option.get("value") or option.get("label") or option.get("text")) if option else None
+            if value is None:
+                value_source = None
+                manual_required = True
+                manual_reason = "No matching profile value or saved answer."
 
         elif app_ut.requires_manual_answer(field):
 
@@ -550,7 +566,7 @@ def rule_map(fields, candidate_profile):
         # SAVE MATCHED / UNMATCHED
         # ==========================================
 
-        if value is not None:
+        if value is not None or (intent is not None and manual_required):
 
             mapped_fields.append({
 
