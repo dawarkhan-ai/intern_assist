@@ -300,7 +300,11 @@ def run_job_eligibility_check(
                 eligible = bool(
                     eligibility_result and eligibility_result.get("eligible")
                 )
+                skipped = bool(
+                    eligibility_result and eligibility_result.get("skipped")
+                )
                 summary["eligible"] = eligible
+                summary["skipped"] = skipped
                 summary["matching_score"] = (
                     eligibility_result.get("matching_score")
                     if isinstance(eligibility_result, dict)
@@ -314,13 +318,27 @@ def run_job_eligibility_check(
                 summary["stopped"] = None if eligible else "not_eligible"
 
                 if session_id:
-                    msg = (
-                        f"Eligible (score {summary['matching_score']}/100) — ready for Application Queue."
-                        if eligible and summary["matching_score"] is not None
-                        else "Eligible — ready for Application Queue."
-                        if eligible
-                        else f"Not eligible: {summary['reason'] or 'did not pass filter'}"
-                    )
+                    # A skipped check (local AI unavailable) must be honest
+                    # about it: it is NOT a pass through the filter, the
+                    # job is not auto-forwarded to the Application Queue.
+                    if skipped:
+                        msg = (
+                            "Eligibility check skipped — local AI "
+                            "unavailable. Review this job and forward it "
+                            "manually if you want to apply."
+                        )
+                    elif eligible and summary["matching_score"] is not None:
+                        msg = (
+                            f"Eligible (score {summary['matching_score']}/100)"
+                            " — ready for Application Queue."
+                        )
+                    elif eligible:
+                        msg = "Eligible — ready for Application Queue."
+                    else:
+                        msg = (
+                            f"Not eligible: "
+                            f"{summary['reason'] or 'did not pass filter'}"
+                        )
                     store.update_session(
                         session_id,
                         status=COMPLETED,
@@ -534,6 +552,9 @@ def run_job_application(url: str, session_id: str | None = None,
                     _check_cancelled()
                     summary["eligible"] = bool(
                         eligibility_result and eligibility_result.get("eligible")
+                    )
+                    summary["skipped"] = bool(
+                        eligibility_result and eligibility_result.get("skipped")
                     )
 
                     if not summary["eligible"]:
