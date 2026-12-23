@@ -307,13 +307,19 @@ class SessionStore:
                 raise UnknownSessionError(session_id)
             if self._sessions[session_id]["status"] in TERMINAL_STATUSES:
                 return dict(self._sessions[session_id])
+            session = self._sessions[session_id]
+            session["status"] = CANCELLED
+            session["last_message"] = "Cancelled by user."
+            session["events"].append({"at": _now(), "message": "Cancelled by user."})
+            if len(session["events"]) > MAX_EVENTS_PER_SESSION:
+                del session["events"][:-MAX_EVENTS_PER_SESSION]
+            session["updated_at"] = _now()
+            snapshot = {**session, "events": list(session["events"])}
+            # Publish the terminal state before waking a waiting runner.
             self._outcomes[session_id] = CANCELLED
             self._resume_events[session_id].set()
-        return self.update_session(
-            session_id,
-            status=CANCELLED,
-            message="Cancelled by user.",
-        )
+        self._mirror(snapshot)
+        return snapshot
 
 
 # Shared instance used by the API and the runner.

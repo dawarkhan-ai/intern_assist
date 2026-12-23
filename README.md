@@ -32,7 +32,7 @@ How each AI feature flows now:
 | Resume parsing (profile auto-fill) | backend extracts raw PDF text on the fly (`GET /me/resume/text`) → **browser** parses it with the user's selected Ollama model → auto-fills the Candidate Profile form (no parsed-resume DB tables) |
 | Eligibility check (Job Queue) | `POST /jobs/batch` scrapes each job URL and parks the prompt + model config in `ai_broker` → **browser** runs it on the user's Ollama → eligible jobs automatically pass to the Application Queue. A check that could not run (local AI unreachable) is shown as **"Check skipped"** and is NOT auto-forwarded — forward such jobs manually if you still want to apply |
 | Form field matching (Application Queue) | `POST /applications/batch` skips eligibility checking, clicks **Apply**, and uses the AI bridge to map remaining form fields with `candidate_profile` only |
-| Per-task model selection | **Models** tab displays `ModelEvaluation/temp.txt` benchmark tables and lets the user pick a model per task with its exact best-test prompt & options |
+| Per-task model selection | **Models** tab displays benchmark tables defined in `frontend/src/lib/modelConfig.ts` and lets the user pick a model per task with its exact best-test prompt & options |
 | AI status chip | **browser** probes Ollama directly (`hooks/useLocalAIStatus.ts`) |
 
 Ollama runs **only** on the user's computer — there is no backend-side
@@ -68,7 +68,7 @@ intern_assist/                 # Repository root
 └── frontend/
     ├── src/
     │   ├── lib/localAI.ts             # Ollama client IN the browser
-    │   ├── lib/modelConfig.ts         # Per-task model config + ModelEvaluation tables
+    │   ├── lib/modelConfig.ts         # Per-task model config and benchmark tables
     │   ├── lib/prompts/               # per-model prompts & Ollama configs
     │   │   └── resumeParsing.ts
     │   ├── hooks/useAIBridge.ts       # Relays backend AI tasks to local Ollama
@@ -309,7 +309,7 @@ ollama pull qwen3.5:2b-q4_K_M
 ollama pull llama3.2:1b-instruct-q4_K_M
 ```
 
-You can choose which model to use for each task (**Resume Parsing**, **Eligibility Checking & Score Finding**, and **Form Field Matching**) in the **Models** tab using the attached `ModelEvaluation/temp.txt` benchmark tables, or enter any custom pulled Ollama model.
+You can choose which model to use for each task (**Resume Parsing**, **Eligibility Checking & Score Finding**, and **Form Field Matching**) in the **Models** tab using the attached benchmark tables defined in `frontend/src/lib/modelConfig.ts`, or enter any custom pulled Ollama model.
 
 Verify in the local browser: `http://localhost:11434` must say
 **"Ollama is running"**.
@@ -551,3 +551,29 @@ The backend asked the AI bridge but no tab answered:
 - Docker Compose commands must run from the repository root.
 - The Dockerfile's Playwright version must remain compatible with the Playwright base image.
 - Keep `DATABASE_URL`, `JWT_SECRET_KEY` and other secrets private.
+
+## 13. Development Checks
+
+From the repository root, run the frontend checks in PowerShell.
+
+```powershell
+cd frontend
+npm.cmd ci
+npm.cmd run build
+npm.cmd run lint
+cd ..
+```
+
+Run the backend unit tests from the backend directory after installing
+`requirements.txt`.
+
+```powershell
+cd backend
+$env:PYTHONPATH = "."
+python -m unittest discover -s tests -v
+python -m compileall -q app alembic tests
+```
+
+The frontend must remain open to relay local AI requests. Queue tracking
+continues when switching between the app's tabs. If forwarding an eligible
+job fails, use **Retry forwarding** on the Run tab.

@@ -6,7 +6,7 @@
  * clicks Apply and fills the form.
  */
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { api } from '../api'
 import { shortUrl } from '../lib/format'
@@ -16,34 +16,20 @@ import type { Run } from '../types'
 
 const MAX_URLS = 10
 
-/** One eligible job check to forward into the Application Queue. */
-interface EligibleJobItem {
-  id: string
-  url: string
-}
-
 interface JobQueueFormProps {
   /** Ids of currently tracked Job Queue sessions. */
   jobQueueIds: string[]
   /** Called when a new Job Queue batch is started. */
   onJobQueueStart: (ids: string[]) => void
-  /** Called when the currently active (non-terminal) job check changes. */
-  onActiveJobChange?: (id: string | null) => void
-  /** Called with eligible job checks to forward into the Application
-   *  Queue — one item per job-check session (App dedupes by id). */
-  onEnqueueEligible: (items: EligibleJobItem[]) => void
 }
 
 export default function JobQueueForm({
   jobQueueIds,
   onJobQueueStart,
-  onActiveJobChange,
-  onEnqueueEligible,
 }: JobQueueFormProps) {
   const [urls, setUrls] = useState<string[]>([])
   const [input, setInput] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const forwardedRef = useRef<Set<string>>(new Set())
 
   const trimmed = input.trim()
   const invalid = trimmed.length > 0 && !/^https?:\/\//i.test(trimmed)
@@ -68,7 +54,6 @@ export default function JobQueueForm({
       })
     },
     onSuccess: (data) => {
-      forwardedRef.current = new Set()
       onJobQueueStart(data.sessions.map((s) => s.id))
       setUrls([])
       setError(null)
@@ -94,34 +79,6 @@ export default function JobQueueForm({
       .map((id) => sessions.find((s) => s.id === id))
       .filter((s): s is Run => s !== undefined)
   }, [statusQuery.data, jobQueueIds])
-
-  // Auto-pass newly eligible jobs to the Application Queue once each,
-  // and advance the AI bridge target to the next non-terminal job check.
-  // A SKIPPED check (local AI unavailable → the backend answered with
-  // the skip verdict) is NOT auto-forwarded: the filter stage must not
-  // wave jobs through unchecked. The user can still forward them by hand
-  // from the Application Queue input.
-  useEffect(() => {
-    const nextActive =
-      tracked.find((s) => !isTerminal(s.status))?.id ?? null
-    onActiveJobChange?.(nextActive)
-
-    const newlyEligible: EligibleJobItem[] = []
-    for (const session of tracked) {
-      if (
-        isTerminal(session.status) &&
-        session.result?.eligible === true &&
-        session.result?.skipped !== true &&
-        !forwardedRef.current.has(session.id)
-      ) {
-        forwardedRef.current.add(session.id)
-        newlyEligible.push({ id: session.id, url: session.url })
-      }
-    }
-    if (newlyEligible.length > 0) {
-      onEnqueueEligible(newlyEligible)
-    }
-  }, [tracked, onActiveJobChange, onEnqueueEligible])
 
   return (
     <section className="card start-card">

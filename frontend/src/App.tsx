@@ -21,6 +21,11 @@ import WaitingBanner from './components/WaitingBanner'
 
 type Tab = 'run' | 'data' | 'models' | 'history'
 
+function AIBridgeRelay({ runId }: { runId: string }) {
+  useAIBridge(runId, true)
+  return null
+}
+
 export default function App() {
   const { user, isInitializing, logout } = useAuth()
   const [tab, setTab] = useState<Tab>('run')
@@ -35,35 +40,21 @@ export default function App() {
     setRunId,
   } = useRun()
 
-  // LOCAL AI IN THIS BROWSER. The header chip probes the user's own
-  // Ollama DIRECTLY (the backend cannot see the model on this machine
-  // when it runs in the cloud), and while a run is active the bridge
-  // relays the backend's parked AI prompts to that same local model and
-  // posts the answers back — see hooks/useAIBridge.ts. The bridge is
-  // also stopped on logout: polling /ai/next without a token would only
-  // spin 401s until the user dismisses the run.
-  // JOB QUEUE (stage 1: eligibility filter) — eligible URLs are
-  // automatically forwarded into the Application Queue (stage 2).
   const [jobQueueIds, setJobQueueIds] = useState<string[]>([])
-  const [activeJobCheckId, setActiveJobCheckId] = useState<string | null>(null)
-
+  const jobQueueQuery = useQuery({
+    queryKey: ['job-queue-bridge', jobQueueIds],
+    queryFn: api.listSessions,
+    enabled: jobQueueIds.length > 0 && !!user,
+    refetchInterval: (query) => {
+      const sessions = query.state.data?.sessions ?? []
+      return jobQueueIds.some((id) => {
+        const session = sessions.find((item) => item.id === id)
+        return !session || !isTerminal(session.status)
+      }) ? 2000 : false
+    },
+  })
+  // Local Ollama is probed directly from this browser.
   const localAI = useLocalAIStatus()
-  // TWO bridge consumers — one for the active Application Queue run AND
-  // one for the active Job Queue eligibility check. A single target used
-  // to be enough when the stages were strictly sequential, but the
-  // auto-forward makes them overlap: the moment the first eligible job
-  // starts its (still queued) application run, the bridge switched to it
-  // and the remaining job checks parked their prompts with nobody
-  // polling — each timed out after 90 s and passed the filter as
-  // "skipped → eligible". Serving both targets keeps the Job Queue
-  // filtering real while application runs are live.
-  //
-  // FIX — the target is no longer just the VIEWED run: opening any
-  // terminal run (History tab, finished queue item) used to stop the
-  // bridge for the still-live application run, whose AI prompts then
-  // timed out into skip verdicts. The consumers are wired up after
-  // queueIds is declared (below) with a fallback to the first
-  // still-running Application Queue session.
 
   // The run whose live browser stays pinned to the right side. Kept
   // mounted across tab switches so the VNC stream survives them; a
@@ -89,20 +80,13 @@ export default function App() {
   // opens by itself; when the LAST one finishes the UI resets to the
   // clean start state.
   const [queueIds, setQueueIds] = useState<string[]>([])
-  // FIX — the auto-advance effect reads the queue through a ref: with
-  // queueIds itself in the deps, an enqueue landing inside the 2 s window
-  // re-ran the effect, CANCELLED the pending timer, and the
-  // advanceHandledRef guard then blocked the re-arm — auto-advance (and
-  // the final clean reset) stalled forever.
+  // Read the latest queue without resetting the auto-advance timer.
   const queueIdsRef = useRef<string[]>([])
   useEffect(() => {
     queueIdsRef.current = queueIds
   }, [queueIds])
 
-  // The AI-bridge consumers (see the comment at the top). The fallback
-  // poll keeps working even when the user has opened a DIFFERENT
-  // (terminal) run: without it, the live application run's parked AI
-  // prompts had nobody polling them and timed out into skip verdicts.
+  // Track queued runs even when the user is viewing another tab or run.
   const appQueueQuery = useQuery({
     queryKey: ['app-queue-bridge', queueIds],
     queryFn: api.listSessions,
@@ -111,37 +95,47 @@ export default function App() {
       const sessions = query.state.data?.sessions ?? []
       const anyLive = queueIds.some((id) => {
         const s = sessions.find((x) => x.id === id)
-        return s !== undefined && !isTerminal(s.status)
+        return s === undefined || !isTerminal(s.status)
       })
       return anyLive ? 3000 : false
     },
   })
-  const fallbackBridgeId = useMemo(() => {
-    const sessions = appQueueQuery.data?.sessions ?? []
-    for (const id of queueIds) {
-      const s = sessions.find((x) => x.id === id)
-      if (s !== undefined && !isTerminal(s.status)) return id
+  // A paused run may resume while the next queued run is already active.
+  // Relay each active session independently, including a run opened from history.
+  const bridgeIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const session of [
+      ...(appQueueQuery.data?.sessions ?? []).filter((s) => queueIds.includes(s.id)),
+      ...(jobQueueQuery.data?.sessions ?? []).filter((s) => jobQueueIds.includes(s.id)),
+      ...(run ? [run] : []),
+    ]) {
+      if (session.status === 'running' || session.status === 'awaiting_manual_action') {
+        ids.add(session.id)
+      }
     }
-    return null
-  }, [appQueueQuery.data, queueIds])
-  const viewedBridgeId = run && !isTerminal(run.status) ? run.id : null
-  const appBridgeId = viewedBridgeId ?? fallbackBridgeId
-  useAIBridge(appBridgeId, !!user && !!appBridgeId)
-  useAIBridge(
-    activeJobCheckId,
-    !!user && !!activeJobCheckId && activeJobCheckId !== appBridgeId,
-  )
+    return [...ids]
+  }, [appQueueQuery.data, jobQueueQuery.data, queueIds, jobQueueIds, run])
 
-  // Job-check sessions already forwarded into the Application Queue —
-  // the guard MUST live here in App: JobQueueForm unmounts whenever the
-  // user leaves the Run tab, and its ref-based guard reset on remount,
-  // re-forwarding every already-forwarded eligible job as a DUPLICATE
-  // application run on every tab switch.
+  // Track forwarded and failed checks across tab switches.
   const forwardedJobIdsRef = useRef<Set<string>>(new Set())
+  const failedForwardIdsRef = useRef<Set<string>>(new Set())
+  const [forwardRetry, setForwardRetry] = useState(0)
+  const [hasForwardFailure, setHasForwardFailure] = useState(false)
   // Errors from the Job Discovery "send to queue" actions (surfaced as a
   // card on the Run tab instead of an unhandled promise rejection).
   const [sendQueueError, setSendQueueError] = useState<string | null>(null)
-  const advanceHandledRef = useRef<string | null>(null)
+  useEffect(() => {
+    const onLogout = () => {
+      setJobQueueIds([])
+      setQueueIds([])
+      forwardedJobIdsRef.current.clear()
+      failedForwardIdsRef.current.clear()
+      setHasForwardFailure(false)
+      setSendQueueError(null)
+    }
+    window.addEventListener('intern-assist:logout', onLogout)
+    return () => window.removeEventListener('intern-assist:logout', onLogout)
+  }, [])
   const activeRunId = run?.id ?? null
   const activeRunStatus = run?.status ?? null
   // The timer below must not clobber a run the user opened themselves
@@ -151,21 +145,13 @@ export default function App() {
     activeRunIdRef.current = activeRunId
   }, [activeRunId])
 
-  // Auto-forward eligible job checks into the Application Queue — exactly
-  // once per job-check session. The forwarded-set guard lives HERE (App)
-  // on purpose: JobQueueForm unmounts whenever the user leaves the Run
-  // tab, and its component-local ref used to reset on remount — every
-  // already-forwarded eligible job was then re-forwarded as a DUPLICATE
-  // application run on each tab switch.
-  //
-  // FIX — ids are marked forwarded only AFTER the batch POST succeeds;
-  // before, a failed request (backend blip / 4xx) was silently swallowed
-  // AND permanently marked as forwarded, so those eligible jobs were
-  // never auto-forwarded again and the user never knew.
+  // Reserve IDs before sending to prevent duplicate requests. Failed
+  // requests can be retried explicitly.
   const enqueueEligible = useCallback(
     (items: Array<{ id: string; url: string }>) => {
       const fresh = items.filter(
-        (item) => !forwardedJobIdsRef.current.has(item.id),
+        (item) => !forwardedJobIdsRef.current.has(item.id) &&
+          !failedForwardIdsRef.current.has(item.id),
       )
       if (fresh.length === 0) return
       const selected = getSelectedModels()
@@ -188,9 +174,10 @@ export default function App() {
           }
         })
         .catch((err: Error) => {
-          // Undo the guard so a later poll can retry the forward, and
-          // surface the failure instead of dropping it silently.
+          // Keep failures available for an explicit retry.
           ids.forEach((id) => forwardedJobIdsRef.current.delete(id))
+          ids.forEach((id) => failedForwardIdsRef.current.add(id))
+          setHasForwardFailure(true)
           setSendQueueError(
             `Forwarding eligible job(s) to the Application Queue failed: ${err.message}`,
           )
@@ -199,42 +186,53 @@ export default function App() {
     [setRunId],
   )
   useEffect(() => {
+    const sessions = jobQueueQuery.data?.sessions ?? []
+    const eligible = jobQueueIds.flatMap((id) => {
+      const session = sessions.find((item) => item.id === id)
+      return session && session.status === 'completed' &&
+        session.result?.eligible === true && session.result?.skipped !== true
+        ? [{ id, url: session.url }]
+        : []
+    })
+    // The application endpoint accepts at most ten URLs per request.
+    for (let i = 0; i < eligible.length; i += 10) {
+      enqueueEligible(eligible.slice(i, i + 10))
+    }
+  }, [jobQueueQuery.data, jobQueueIds, enqueueEligible, forwardRetry])
+  useEffect(() => {
     if (activeRunId === null) return
     if (activeRunStatus === null || !isTerminal(activeRunStatus)) return
-    // One advance per finished run (the effect re-runs on every poll).
-    if (advanceHandledRef.current === activeRunId) return
-    advanceHandledRef.current = activeRunId
-
-    // Small delay so the user actually sees the final status before
-    // the view switches (or the UI resets).
+    let stopped = false
     const timer = window.setTimeout(() => {
-      ;(async () => {
-        if (activeRunIdRef.current !== activeRunId) return
-        const ids = queueIdsRef.current
-        if (ids.length === 0) return
-        try {
-          const list = await api.listSessions()
-          const next = ids
-            .filter((id) => id !== activeRunId)
-            .find((id) => {
-              const session = list.sessions.find((s) => s.id === id)
-              return session !== undefined && !isTerminal(session.status)
-            })
-          if (next !== undefined) {
-            // The backend has already moved the queue on — follow it.
-            setRunId(next)
-          } else {
-            // Last element of the queue finished → clean, fresh UI.
-            setQueueIds([])
-            dismiss()
+      void (async () => {
+        while (!stopped && activeRunIdRef.current === activeRunId) {
+          if (queueIdsRef.current.length === 0) return
+          try {
+            const list = await api.listSessions()
+            if (stopped || activeRunIdRef.current !== activeRunId) return
+            const next = queueIdsRef.current
+              .filter((id) => id !== activeRunId)
+              .find((id) => {
+                const session = list.sessions.find((s) => s.id === id)
+                return session !== undefined && !isTerminal(session.status)
+              })
+            if (next !== undefined) {
+              setRunId(next)
+            } else {
+              setQueueIds([])
+              dismiss()
+            }
+            return
+          } catch {
+            await new Promise((resolve) => window.setTimeout(resolve, 3000))
           }
-        } catch {
-          // Backend blip — the queue list below still lets the user
-          // open the next run by hand.
         }
       })()
     }, 2000)
-    return () => window.clearTimeout(timer)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
   }, [activeRunId, activeRunStatus, dismiss, setRunId])
 
   // Still validating the stored token at startup — avoid flashing the login.
@@ -334,6 +332,7 @@ export default function App() {
         </div>
       </header>
 
+      {bridgeIds.map((id) => <AIBridgeRelay key={id} runId={id} />)}
       <nav className="tabs" role="tablist" aria-label="Sections">
         <button
           role="tab"
@@ -402,12 +401,22 @@ export default function App() {
 
           {tab === 'run' && (
             <>
-              {sendQueueError && (
+              {(sendQueueError || hasForwardFailure) && (
                 <div className="card error-card" role="alert">
                   <p>
                     <strong>Could not send jobs to the queue.</strong>{' '}
-                    {sendQueueError}
+                    {sendQueueError ?? 'Some eligible jobs could not be forwarded.'}
                   </p>
+                  {hasForwardFailure && (
+                    <button className="btn btn-ghost" onClick={() => {
+                      failedForwardIdsRef.current.clear()
+                      setHasForwardFailure(false)
+                      setSendQueueError(null)
+                      setForwardRetry((value) => value + 1)
+                    }}>
+                      Retry forwarding
+                    </button>
+                  )}
                 </div>
               )}
               <JobDiscoveryPanel
@@ -420,7 +429,6 @@ export default function App() {
                     .then((data) => {
                       const ids = data.sessions.map((s) => s.id)
                       setJobQueueIds((prev) => [...prev, ...ids])
-                      if (ids.length > 0) setActiveJobCheckId(ids[0])
                       setSendQueueError(null)
                     })
                     .catch((err: Error) => setSendQueueError(err.message))
@@ -452,10 +460,7 @@ export default function App() {
                   // from the UI and their AI prompts had no bridge
                   // consumer, so they timed out into "skipped" verdicts.
                   setJobQueueIds((prev) => Array.from(new Set([...prev, ...ids])))
-                  if (ids.length > 0) setActiveJobCheckId(ids[0])
                 }}
-                onActiveJobChange={setActiveJobCheckId}
-                onEnqueueEligible={enqueueEligible}
               />
               <StartForm
                 onOpenRun={(sessionId) => setRunId(sessionId)}
