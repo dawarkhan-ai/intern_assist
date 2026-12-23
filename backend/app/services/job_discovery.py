@@ -3,7 +3,10 @@
 Supports:
   - Remotive:  https://remotive.com/api/remote-jobs
   - Arbeitnow: https://www.arbeitnow.com/api/job-board-api
-  - The Muse:  https://www.themuse.com/api/public/jobs
+  - Jobicy:    https://jobicy.com/api/v2/remote-jobs
+
+(The Muse's legacy keyless /api/public/jobs endpoint is retired and returns
+HTTP 404, so Jobicy is used instead.)
 
 Users search directly by keyword and/or location across one or all
 sources — no company slug or API key required. Results are normalized
@@ -25,7 +28,7 @@ SUPPORTED_PROVIDERS = (
     "all",
     "remotive",
     "arbeitnow",
-    "themuse",
+    "jobicy",
 )
 
 _USER_AGENT = "InternAssist/1.0 (+https://github.com/dawarkhan-ai/intern_assist)"
@@ -62,7 +65,13 @@ def _fetch_json(url: str) -> Any:
         ) from exc
 
 
-def _matches_filters(job: dict[str, Any], q: str, loc: str) -> bool:
+def _matches_filters(
+    job: dict[str, Any],
+    q: str,
+    loc: str,
+    *,
+    extra_text: str = "",
+) -> bool:
     if q:
         hay = " ".join(
             [
@@ -70,6 +79,7 @@ def _matches_filters(job: dict[str, Any], q: str, loc: str) -> bool:
                 str(job.get("company") or ""),
                 str(job.get("department") or ""),
                 str(job.get("location") or ""),
+                extra_text,
             ]
         ).lower()
         terms = [t for t in q.split() if t]
@@ -103,7 +113,17 @@ def _fetch_remotive(query: str, location: str, limit: int) -> list[dict[str, Any
             "provider": "remotive",
             "published_at": item.get("publication_date"),
         }
-        if job["url"] and job["title"] and _matches_filters(job, query, location):
+        # Remotive already filters by ?search= against title + description;
+        # include tags & description when matching locally so valid hits
+        # are not accidentally dropped.
+        tags = item.get("tags") or []
+        extra = " ".join(
+            [
+                " ".join(str(t) for t in tags) if isinstance(tags, list) else "",
+                str(item.get("description") or ""),
+            ]
+        )
+        if job["url"] and job["title"] and _matches_filters(job, query, location, extra_text=extra):
             jobs.append(job)
     return jobs
 
@@ -131,49 +151,51 @@ def _fetch_arbeitnow(query: str, location: str, limit: int) -> list[dict[str, An
             "provider": "arbeitnow",
             "published_at": item.get("created_at"),
         }
-        if job["url"] and job["title"] and _matches_filters(job, query, location):
+        extra = " ".join(
+            [
+                " ".join(str(t) for t in tags) if isinstance(tags, list) else "",
+                str(item.get("description") or ""),
+            ]
+        )
+        if job["url"] and job["title"] and _matches_filters(job, query, location, extra_text=extra):
             jobs.append(job)
     return jobs
 
 
-def _fetch_themuse(query: str, location: str, limit: int) -> list[dict[str, Any]]:
-    del limit  # The Muse paginates by page; we filter the fetched page(s) locally.
-    params: list[tuple[str, str]] = [("page", "1")]
-    if location and location.lower() != "remote":
-        params.append(("location", location))
-    elif location and location.lower() == "remote":
-        params.append(("location", "Flexible / Remote"))
-    url = f"https://www.themuse.com/api/public/jobs?{urllib.parse.urlencode(params)}"
+def _fetch_jobicy(query: str, location: str, limit: int) -> list[dict[str, Any]]:
+    params: dict[str, str] = {"count": str(max(limit * 2, 50))}
+    if query:
+        params["tag"] = query
+    url = f"https://jobicy.com/api/v2/remote-jobs?{urllib.parse.urlencode(params)}"
     data = _fetch_json(url)
     jobs: list[dict[str, Any]] = []
-    for item in data.get("results") or []:
+    for item in data.get("jobs") or []:
         if not isinstance(item, dict):
             continue
-        company_obj = item.get("company") or {}
-        locations = item.get("locations") or []
-        categories = item.get("categories") or []
-        refs = item.get("refs") or {}
-        loc_str = ", ".join(
-            str(l.get("name") or "").strip()
-            for l in locations
-            if isinstance(l, dict) and l.get("name")
+        industries = item.get("jobIndustry") or []
+        dept = (
+            ", ".join(str(i).strip() for i in industries[:2] if str(i).strip())
+            if isinstance(industries, list)
+            else str(industries or "").strip()
         )
-        dept_str = ", ".join(
-            str(c.get("name") or "").strip()
-            for c in categories[:2]
-            if isinstance(c, dict) and c.get("name")
-        )
+        geo = str(item.get("jobGeo") or "Remote").strip()
         job = {
             "id": str(item.get("id") or ""),
-            "title": str(item.get("name") or "").strip(),
-            "company": str(company_obj.get("name") or "").strip() if isinstance(company_obj, dict) else "",
-            "location": loc_str,
-            "department": dept_str,
-            "url": str(refs.get("landing_page") or "").strip() if isinstance(refs, dict) else "",
-            "provider": "themuse",
-            "published_at": item.get("publication_date"),
+            "title": str(item.get("jobTitle") or "").strip(),
+            "company": str(item.get("companyName") or "").strip(),
+            "location": geo or "Remote",
+            "department": dept,
+            "url": str(item.get("url") or "").strip(),
+            "provider": "jobicy",
+            "published_at": item.get("pubDate"),
         }
-        if job["url"] and job["title"] and _matches_filters(job, query, location):
+        extra = " ".join(
+            [
+                str(item.get("jobExcerpt") or ""),
+                str(item.get("jobDescription") or ""),
+            ]
+        )
+        if job["url"] and job["title"] and _matches_filters(job, query, location, extra_text=extra):
             jobs.append(job)
     return jobs
 
@@ -181,7 +203,7 @@ def _fetch_themuse(query: str, location: str, limit: int) -> list[dict[str, Any]
 _FETCHERS = {
     "remotive": _fetch_remotive,
     "arbeitnow": _fetch_arbeitnow,
-    "themuse": _fetch_themuse,
+    "jobicy": _fetch_jobicy,
 }
 
 
@@ -192,7 +214,7 @@ def discover_jobs(
     location: str | None = None,
     limit: int = 25,
 ) -> dict[str, Any]:
-    """Fetch and filter open jobs from Remotive, Arbeitnow, and/or The Muse."""
+    """Fetch and filter open jobs from Remotive, Arbeitnow, and/or Jobicy."""
     prov = (provider or "all").strip().lower()
     if prov not in SUPPORTED_PROVIDERS:
         raise JobDiscoveryError(f"Unsupported provider: {prov}")

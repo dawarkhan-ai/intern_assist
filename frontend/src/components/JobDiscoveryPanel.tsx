@@ -1,6 +1,6 @@
 /**
  * Global API-based Job Discovery — searches open roles across free,
- * no-key public job APIs (Remotive, Arbeitnow, The Muse) by keyword
+ * no-key public job APIs (Remotive, Arbeitnow, Jobicy) by keyword
  * and/or location, and forwards selected jobs to the Job Queue
  * (eligibility filter) or Application Queue.
  */
@@ -14,7 +14,7 @@ const PROVIDERS: Array<{ value: JobBoardProvider; label: string }> = [
   { value: 'all', label: 'All sources' },
   { value: 'remotive', label: 'Remotive' },
   { value: 'arbeitnow', label: 'Arbeitnow' },
-  { value: 'themuse', label: 'The Muse' },
+  { value: 'jobicy', label: 'Jobicy' },
 ]
 
 interface JobDiscoveryPanelProps {
@@ -73,7 +73,7 @@ export default function JobDiscoveryPanel({
       <p className="card-sub">
         Search open roles across free public job APIs —{' '}
         <strong>Remotive</strong>, <strong>Arbeitnow</strong>, and{' '}
-        <strong>The Muse</strong> (no API key or company slug needed), then
+        <strong>Jobicy</strong> (no API key or company slug needed), then
         send up to 10 selected jobs to the Job queue or Application queue.
       </p>
 

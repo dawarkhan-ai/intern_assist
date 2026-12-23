@@ -109,7 +109,7 @@ export interface BatchStartResponse {
   queued: number
 }
 
-export type JobBoardProvider = 'all' | 'remotive' | 'arbeitnow' | 'themuse'
+export type JobBoardProvider = 'all' | 'remotive' | 'arbeitnow' | 'jobicy'
 
 export interface DiscoveredJob {
   id: string

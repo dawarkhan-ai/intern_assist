@@ -196,7 +196,7 @@ class JobQueueBatchCreate(BaseModel):
 
 class JobDiscoverRequest(BaseModel):
     """POST /jobs/discover: fetch open jobs from free global job APIs
-    (Remotive, Arbeitnow, The Muse) by keyword and/or location."""
+    (Remotive, Arbeitnow, Jobicy) by keyword and/or location."""
     provider: str = "all"
     query: str | None = None
     location: str | None = None
@@ -419,7 +419,7 @@ def create_application(payload: ApplicationCreate,
 def discover_jobs_endpoint(payload: JobDiscoverRequest,
                            user: User = Depends(get_current_user)):
     """Discover open jobs via free global job APIs (Remotive, Arbeitnow,
-    The Muse)."""
+    Jobicy)."""
     try:
         return discover_jobs(
             payload.provider,
