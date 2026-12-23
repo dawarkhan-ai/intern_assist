@@ -536,6 +536,16 @@ class VncManager:
         if xvfb is not None:
             xvfb.stop()
         if handle is not None:
+            # A SIGKILLed Xvfb can leave its /tmp/.X11-unix/X{n} socket
+            # behind; _pick_display treats that number as taken FOREVER,
+            # and after ~50 leaked displays remote view is dead until
+            # someone removes the sockets by hand. Remove ours on teardown.
+            try:
+                stale = _display_socket(handle.display)
+                if os.path.exists(stale):
+                    os.unlink(stale)
+            except OSError:
+                pass  # already gone / not removable — best effort only
             logger.info("Session %s: VNC stopped (display :%d, port %d).",
                         session_id, handle.display, handle.port)
 
