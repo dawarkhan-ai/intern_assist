@@ -20,6 +20,7 @@ resume tables were removed — the browser parses the PDF text on the
 fly to auto-fill the candidate profile form.
 """
 
+import json
 import logging
 
 from fastapi import (APIRouter, Depends, File, HTTPException, Response,

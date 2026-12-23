@@ -28,6 +28,10 @@ export interface RunResult {
   pages_filled: number
   final_review: boolean
   stopped?: string
+  /** True when the eligibility check was skipped (local AI unavailable
+   *  — the skip verdict). Skipped checks are NOT auto-forwarded into
+   *  the Application Queue. */
+  skipped?: boolean
 }
 
 /** A whole application run (backend: session dict). */
