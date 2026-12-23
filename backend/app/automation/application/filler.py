@@ -407,10 +407,18 @@ def fill(page, mapped_output, resume_path=None, config=None):
 
             if file_input.count() == 0:
                 # PORTAL_CONFIG's selector is Internshala-specific. On
-                # generic ATS forms the scraped resume_upload block gives
-                # the exact file-input selector of THAT page — use it
-                # instead of reporting "widget not present" while the
-                # form actually waits for the resume.
+                # generic ATS forms prefer the EXACT per-page selector the
+                # scraper computed for THIS resume widget (threaded in via
+                # config["scraped_resume_file_input"]) — a bare
+                # input[type=file] matches the FIRST upload widget, so on
+                # forms with several uploads the resume used to go to
+                # the wrong one.
+                scraped = cfg.get("scraped_resume_file_input")
+                if scraped:
+                    file_input = page.locator(scraped)
+
+            if file_input.count() == 0:
+
                 file_input = page.locator(
                     cfg["generic_resume_file_input"]
                 )
@@ -425,14 +433,21 @@ def fill(page, mapped_output, resume_path=None, config=None):
                 return result
 
             if file_input.count() > 1:
-                # A bare input[type=file] can match several upload
-                # widgets; the scraper's exact selector (when present)
-                # is the safest disambiguation.
-                generic = page.locator(
-                    cfg["generic_resume_file_input"]
-                )
-                if generic.count() == 1:
-                    file_input = generic
+                # Several inputs match — prefer the scraper's exact
+                # selector (the widget the form itself labelled as the
+                # resume upload). The OLD fallback compared the generic
+                # locator against itself and could never fire.
+                scraped = cfg.get("scraped_resume_file_input")
+                if scraped:
+                    exact = page.locator(scraped)
+                    if exact.count() == 1:
+                        file_input = exact
+                else:
+                    generic = page.locator(
+                        cfg["generic_resume_file_input"]
+                    )
+                    if generic.count() == 1:
+                        file_input = generic
 
             path = Path(file_path).expanduser()
 
@@ -670,8 +685,32 @@ def fill(page, mapped_output, resume_path=None, config=None):
                 "Resume upload",
                 resume_path,
                 report["resume_upload"]["reason"],
-                required=False,
+                # A REQUIRED resume that could not be uploaded must count
+                # as a mandatory failure (status 0 → the flow pauses for
+                # the user); a failed optional upload must not stop the
+                # page. Before, required-ness was ignored here and the
+                # flow happily clicked Next without the resume.
+                required=bool(cfg.get("resume_required")),
             )
+
+    elif cfg.get("resume_required"):
+
+        # The form marks its resume upload as REQUIRED but no resume is
+        # available at all (upload widget present, resume_path None) —
+        # report it so the caller pauses instead of silently submitting
+        # a resume-less application.
+        report["resume_upload"] = {
+            "status": "failed",
+            "reason": "Resume upload is required but no resume PDF is stored.",
+            "success": False,
+        }
+        add_status(
+            "failed",
+            "Resume upload",
+            None,
+            report["resume_upload"]["reason"],
+            required=True,
+        )
 
     # ==========================================
     # PHONE DETAILS
@@ -1094,7 +1133,7 @@ def fill(page, mapped_output, resume_path=None, config=None):
                 final_value = value
 
                 # Phone splitting — alias-aware: any phone-ish label
-                # ("Mobile number", "Contact no"…) paired with a
+                # ("Mobile number", "Contact no…") paired with a
                 # dedicated country-code control gets the bare national
                 # number, not the full "+91 …" string.
                 if (
