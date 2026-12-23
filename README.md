@@ -358,7 +358,31 @@ blocks the run thread:
 The tab serves **two targets at once**: the active Application Queue
 run AND the currently running Job Queue eligibility check — after the
 first eligible job is forwarded, application runs and job checks
-overlap, so both need their prompts answered while they are live.
+overlap, so both need their prompts answered while they are live. The
+Application-Queue target falls back to the first still-running queued
+run when the user is viewing a finished one, so a live run's prompts
+never lose their consumer.
+
+### Queue robustness notes (recent fixes)
+
+* `POST /applications` (single run) now goes through the SAME
+  one-at-a-time worker queue as `/applications/batch` — a direct start
+  used to open a second browser while a queued run was still automating.
+* Live sessions are ownership-checked in the API too (403 for anyone
+  who is not the run's owner), not only the persisted history rows.
+* Cancelling a run is honoured while the form is actively being filled
+  (checked on every form page, not just between stages).
+* Eligibility checks that could NOT run (local AI unavailable) are
+  persisted as `eligible = NULL` in `ai_evaluations` — never as a pass.
+* Resume uploads target the exact scraped file-input of the resume
+  widget (not the first `input[type=file]` on the page), and a REQUIRED
+  resume that cannot be uploaded pauses the run for the user instead of
+  silently continuing.
+* The frontend auto-advance between queued runs no longer stalls when a
+  new forward lands at the wrong moment, failed forwards are retried on
+  the next poll (and surfaced as an error card), and starting a new
+  batch MERGES into the tracked queue instead of dropping still-running
+  sessions from tracking.
 
 If the tab is closed or the local AI is down, the task times out
 (`AI_BRIDGE_TIMEOUT_SECONDS`, default 90 s) and the run skips the AI

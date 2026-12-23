@@ -89,16 +89,12 @@ export default function BrowserView({ run }: BrowserViewProps) {
     return `${API_URL}/novnc/bridge.html?${params.toString()}`
   }, [run.id])
 
-  // Loading (query in flight) or disabled feature: nothing to render yet.
-  if (info === undefined) return null
-  if (!info.enabled) return null
-
-  // Transient polling error (backend restarting, network blip) while the
-  // run is alive: keep the panel visible with a connecting hint instead
-  // of silently hiding it (the user otherwise thinks the share died).
-  // The polling itself now RETRIES (see above) — this really does come
-  // back on its own, it no longer just says so.
+  // FIX — the transient-error branch must run BEFORE the
+  // `info === undefined` early return: on a query error there IS no data,
+  // so the old order made the panel disappear silently instead of
+  // showing "reconnecting…" during a backend blip.
   if (statusQuery.isError && !isTerminal(run.status)) {
+    if (!isTransientError(statusQuery.error)) return null
     return (
       <section className="card browser-card browser-unavailable">
         <div className="browser-head">
@@ -112,6 +108,10 @@ export default function BrowserView({ run }: BrowserViewProps) {
       </section>
     )
   }
+
+  // Loading (query in flight) or disabled feature: nothing to render yet.
+  if (info === undefined) return null
+  if (!info.enabled) return null
   if (!info.available) {
     // Only surface the "why" while the run is still alive — once it is
     // terminal the run cards already explain the outcome.
