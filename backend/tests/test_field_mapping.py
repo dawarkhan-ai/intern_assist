@@ -129,6 +129,40 @@ class FieldMappingTests(unittest.TestCase):
         result = ai_map({"fields": [field]}, profile)
         self.assertEqual(result["fields"][0]["value"], "a@example.com")
 
+    def test_phone_and_location_derived_paths(self):
+        profile = {
+            "personal_information": {
+                "phone": "+919876543210",
+                "location": "Mumbai, India",
+                "years_of_experience": "2",
+            },
+            "experience": [{"role": "Intern", "company": "Acme", "duration": "2024 - Present"}],
+        }
+        self.assertEqual(_resolve_profile_path("phone (country code)", "derived", profile), "+91")
+        self.assertEqual(_resolve_profile_path("phone (national number)", "derived", profile), "9876543210")
+        self.assertEqual(_resolve_profile_path("location (city)", "derived", profile), "Mumbai")
+        self.assertEqual(_resolve_profile_path("location (state)", "derived", profile), "Maharashtra")
+        self.assertEqual(_resolve_profile_path("location (country)", "derived", profile), "India")
+        self.assertEqual(_resolve_profile_path("experience (computed duration)", "derived", profile), "2")
+        self.assertIs(_resolve_profile_path("experience[0].end_date (== 'Present')", "derived", profile), True)
+        ai_cc = ai_map(
+            {"fields": [{"id": "cc", "label": "Phone Country Code", "type": "select", "options": [{"label": "+91", "value": "+91"}]}]},
+            profile,
+        )
+        self.assertEqual(ai_cc["fields"][0]["value"], "+91")
+
+    def test_bool_option_matching_does_not_hit_country_code_no(self):
+        from app.automation.application.app_utility import match_option
+
+        self.assertIsNone(match_option([
+            {"label": "United States", "value": "US"},
+            {"label": "Norway", "value": "NO"},
+        ], False))
+        self.assertEqual(match_option([
+            {"label": "Yes", "value": "1"},
+            {"label": "No", "value": "0"},
+        ], False)["value"], "0")
+
 
 if __name__ == "__main__":
     unittest.main()

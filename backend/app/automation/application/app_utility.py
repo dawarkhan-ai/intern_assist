@@ -155,14 +155,19 @@ def match_option(options, value):
     if not options or value is None:
         return None
 
+    opts = [_option_fields(o) for o in options]
+
     if isinstance(value, bool):
         target = _norm_option_text("yes" if value else "no")
-        target_raw = value
+        for opt in opts:
+            label_n = _norm_option_text(opt.get("label") or opt.get("text"))
+            val_n = _norm_option_text(opt.get("value"))
+            if label_n == target or (not label_n and val_n == target):
+                return opt
+        return None
     else:
         target = _norm_option_text(value)
         target_raw = value
-
-    opts = [_option_fields(o) for o in options]
 
     # 1. exact value / label / text
     for opt in opts:
@@ -1105,8 +1110,6 @@ _GENERIC_APPLY_SELECTORS = [
     'a:has-text("Easy Apply")',
     'button:has-text("Start application")',
     'a:has-text("Start application")',
-    'button:has-text("Submit application")',
-    'a:has-text("Submit application")',
     "#apply",
     "#apply-button",
     "#applyButton",

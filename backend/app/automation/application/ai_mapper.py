@@ -19,6 +19,11 @@ from app.automation.ai_prompts.field_matching import (
 )
 from app.services import ai_broker
 from app.services.session_store import store
+from app.automation.application.app_utility import (
+    split_location_parts,
+    split_phone_parts,
+    state_for_city,
+)
 from app.automation.application.field_values import field_intent, profile_value
 
 logger = logging.getLogger("autofill")
@@ -80,7 +85,8 @@ def _resolve_profile_path(mapped_path: str | None, mapping_type: str | None,
         return None
 
     norm = re.sub(r"\s+", " ", str(mapped_path).strip().lower())
-    if re.match(r"^(experience|education)\[\d+\]\.", norm) and mapping_type != "array_item":
+    is_present_flag = norm == "experience[0].end_date (== 'present')" and mapping_type == "derived"
+    if not is_present_flag and re.match(r"^(experience|education)\[\d+\]\.", norm) and mapping_type != "array_item":
         return None
     if mapping_type == "array_item" and not re.match(r"^(experience|education)\[\d+\]\.", norm):
         return None
@@ -118,24 +124,36 @@ def _resolve_profile_path(mapped_path: str | None, mapping_type: str | None,
     if norm == "phone":
         return phone
     if norm == "phone (country code)":
-        m = re.match(r"^\s*(\+\d{1,4})", phone or "")
-        return m.group(1) if m else None
+        cc, _ = split_phone_parts(phone)
+        return cc
     if norm == "phone (national number)":
         if not phone:
             return None
-        return re.sub(r"^\s*\+\d{1,4}[\s-]*", "", phone).strip() or None
+        cc, national = split_phone_parts(phone)
+        return national if cc or national else None
     if norm == "location":
         return location
     if norm in ("location (city)", "location (state)", "location (country)"):
         if not location:
             return None
-        parts = [p.strip() for p in location.split(",") if p.strip()]
+        loc_parts = split_location_parts(location)
         if norm == "location (city)":
-            return parts[0] if parts else location
+            return loc_parts.get("city") or location
         if norm == "location (state)":
-            return parts[1] if len(parts) >= 3 else (parts[1] if len(parts) == 2 else None)
+            return loc_parts.get("state") or state_for_city(loc_parts.get("city"))
         if norm == "location (country)":
-            return parts[-1] if len(parts) >= 2 else None
+            return loc_parts.get("country")
+    if norm == "experience (computed duration)":
+        return _pick("years_of_experience", "total_experience")
+    if norm == "experience[0].end_date (== 'present')":
+        exps = candidate_profile.get("experience") or []
+        if isinstance(exps, list) and exps and isinstance(exps[0], dict):
+            item = exps[0]
+            if item.get("is_current") is True:
+                return True
+            period = str(item.get("end_date") or item.get("duration") or "")
+            return bool(re.search(r"\b(present|current|ongoing|now)\b", period, re.I))
+        return None
     if norm == "linkedin":
         return _pick("linkedin")
     if norm == "github_or_portfolio":
@@ -712,11 +730,13 @@ def ai_map(remaining_fields, candidate_profile,
             # Lever's "Phone (include country code)" are plain text inputs
             # without country in name/id and without options, so they
             # still fall through to the full-phone branch.)
-            prefix_match = re.match(r"^\s*(\+\d{1,4})", phone or "")
+            # Use shared country-code splitter so separator-less numbers
+            # like "+919876543210" resolve to "+91" instead of "+9198".
+            cc, _ = split_phone_parts(phone)
 
-            if prefix_match:
+            if cc:
 
-                value = prefix_match.group(1)
+                value = cc
                 value_source = "personal_information"
 
         elif "phone" in label_lower or "mobile" in label_lower:
