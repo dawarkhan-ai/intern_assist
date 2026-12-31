@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -65,6 +66,84 @@ def _fetch_json(url: str) -> Any:
         ) from exc
 
 
+_JOB_LEVEL_GROUPS = (
+    {"intern", "interns", "internship", "internships"},
+    {"junior", "entry", "entrylevel", "graduate", "trainee", "trainees"},
+)
+
+
+def _term_matches(words: set[str], term: str) -> bool:
+    """Treat common job-level wording variants as the same search intent."""
+    for group in _JOB_LEVEL_GROUPS:
+        if term in group:
+            return bool(words & group)
+    variants = {term, f"{term}s", f"{term}es"}
+    if term.endswith("y") and len(term) > 1:
+        variants.add(f"{term[:-1]}ies")
+    return bool(words & variants)
+
+
+def _relevance_score(
+    job: dict[str, Any],
+    q: str,
+    loc: str,
+    *,
+    extra_text: str = "",
+) -> int | None:
+    """Return a relevance score, or None when the job fails a filter.
+
+    Job title and structured metadata should outrank an incidental mention
+    in a long description. Keep description matches as lower-ranked results
+    so broad searches still have useful recall.
+    """
+    title = str(job.get("title") or "").casefold()
+    company = str(job.get("company") or "").casefold()
+    department = str(job.get("department") or "").casefold()
+    job_location = str(job.get("location") or "").casefold()
+    description = extra_text.casefold()
+
+    if loc and loc.casefold() not in job_location:
+        return None
+
+    terms = re.findall(r"[a-z0-9]+", q.casefold())
+    if not terms:
+        return 0
+
+    title_words = set(re.findall(r"[a-z0-9]+", title))
+    company_words = set(re.findall(r"[a-z0-9]+", company))
+    department_words = set(re.findall(r"[a-z0-9]+", department))
+    description_words = set(re.findall(r"[a-z0-9]+", description))
+    location_words = set(re.findall(r"[a-z0-9]+", job_location))
+    metadata_words = company_words | department_words | location_words
+    all_words = title_words | metadata_words | description_words
+    if not all(_term_matches(all_words, term) for term in terms):
+        return None
+
+    normalized_query = " ".join(terms)
+    normalized_title = " ".join(re.findall(r"[a-z0-9]+", title))
+    unique_terms = set(terms)
+    title_hits = sum(_term_matches(title_words, term) for term in unique_terms)
+    metadata_hits = sum(_term_matches(metadata_words, term) for term in unique_terms)
+
+    if normalized_query in normalized_title:
+        score = 100
+    elif all(_term_matches(title_words, term) for term in terms):
+        score = 90
+    elif all(_term_matches(metadata_words, term) for term in terms):
+        score = 75
+    elif all(_term_matches(title_words | metadata_words, term) for term in terms):
+        score = 70 + min(15, title_hits * 4 + metadata_hits * 2)
+    else:
+        # Description-only matches are retained for recall but ranked below
+        # title/company/category/location matches.
+        score = 25 + min(15, title_hits * 5 + metadata_hits * 3)
+
+    query_level_groups = [group for group in _JOB_LEVEL_GROUPS if set(terms) & group]
+    if query_level_groups and any(title_words & group for group in query_level_groups):
+        score = min(100, score + 12)
+    return score
+
+
 def _matches_filters(
     job: dict[str, Any],
     q: str,
@@ -72,24 +151,8 @@ def _matches_filters(
     *,
     extra_text: str = "",
 ) -> bool:
-    if q:
-        hay = " ".join(
-            [
-                str(job.get("title") or ""),
-                str(job.get("company") or ""),
-                str(job.get("department") or ""),
-                str(job.get("location") or ""),
-                extra_text,
-            ]
-        ).lower()
-        terms = [t for t in q.split() if t]
-        if not all(t in hay for t in terms):
-            return False
-    if loc:
-        job_loc = str(job.get("location") or "").lower()
-        if loc not in job_loc:
-            return False
-    return True
+    """Compatibility wrapper for callers/tests that only need a match flag."""
+    return _relevance_score(job, q, loc, extra_text=extra_text) is not None
 
 
 def _fetch_remotive(query: str, location: str, limit: int) -> list[dict[str, Any]]:
@@ -125,7 +188,9 @@ def _fetch_remotive(query: str, location: str, limit: int) -> list[dict[str, Any
                 str(item.get("description") or ""),
             ]
         )
-        if job["url"] and job["title"] and _matches_filters(job, query, location, extra_text=extra):
+        score = _relevance_score(job, query, location, extra_text=extra)
+        if job["url"] and job["title"] and score is not None:
+            job["_relevance_score"] = score
             jobs.append(job)
     return jobs
 
@@ -161,7 +226,9 @@ def _fetch_arbeitnow(query: str, location: str, limit: int) -> list[dict[str, An
                 str(item.get("description") or ""),
             ]
         )
-        if job["url"] and job["title"] and _matches_filters(job, query, location, extra_text=extra):
+        score = _relevance_score(job, query, location, extra_text=extra)
+        if job["url"] and job["title"] and score is not None:
+            job["_relevance_score"] = score
             jobs.append(job)
     return jobs
 
@@ -201,7 +268,9 @@ def _fetch_jobicy(query: str, location: str, limit: int) -> list[dict[str, Any]]
                 str(item.get("jobDescription") or ""),
             ]
         )
-        if job["url"] and job["title"] and _matches_filters(job, query, location, extra_text=extra):
+        score = _relevance_score(job, query, location, extra_text=extra)
+        if job["url"] and job["title"] and score is not None:
+            job["_relevance_score"] = score
             jobs.append(job)
     return jobs
 
@@ -267,7 +336,13 @@ def discover_jobs(
             summary = "; ".join(f"{k}: {v}" for k, v in errors.items())
             raise JobDiscoveryError(f"All job sources failed ({summary})")
 
-    # Deduplicate by URL while preserving order
+    # Rank exact/title/metadata matches above description-only mentions.
+    # Python's stable sort preserves provider interleaving for score ties.
+    if q_low:
+        merged.sort(key=lambda job: job.get("_relevance_score", 0), reverse=True)
+
+    # Deduplicate by URL while preserving ranked order; internal score is not
+    # part of the public response schema.
     seen_urls: set[str] = set()
     unique_jobs: list[dict[str, Any]] = []
     for job in merged:
@@ -275,6 +350,7 @@ def discover_jobs(
         if url in seen_urls:
             continue
         seen_urls.add(url)
+        job.pop("_relevance_score", None)
         unique_jobs.append(job)
 
     return {
