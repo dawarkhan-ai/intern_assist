@@ -183,6 +183,43 @@ class FieldMappingTests(unittest.TestCase):
             )
         self.assertEqual(result["fields"][0]["value"], "Yes")
 
+    def test_ai_map_rejects_location_as_a_date_value(self):
+        import json
+        from unittest.mock import patch
+
+        reply = json.dumps({"mappings": [{
+            "field_id": "start-date",
+            "mapping_type": "derived",
+            "mapped_profile_field": "experience[0].company",
+        }]})
+        profile = {"experience": [{"company": "Bavaria"}]}
+        with patch("app.automation.application.ai_mapper.field_intent", return_value=None), \
+             patch("app.services.ai_broker.request_inference", return_value=reply):
+            result = ai_map(
+                {"fields": [{"id": "start-date", "label": "Pick date...", "type": "date", "required": True}]},
+                profile,
+                session_id="s1",
+            )
+        self.assertIsNone(result["fields"][0]["value"])
+        self.assertTrue(result["fields"][0]["manual_required"])
+
+    def test_ai_map_accepts_iso_date_values(self):
+        import json
+        from unittest.mock import patch
+        reply = json.dumps({"mappings": [{
+            "field_id": "start-date",
+            "mapping_type": "array_item",
+            "mapped_profile_field": "experience[0].start_date",
+        }]})
+        with patch("app.automation.application.ai_mapper.field_intent", return_value=None), \
+             patch("app.services.ai_broker.request_inference", return_value=reply):
+            result = ai_map(
+                {"fields": [{"id": "start-date", "label": "Start date", "type": "date"}]},
+                {"experience": [{"start_date": "2025-01-15"}]},
+                session_id="s1",
+            )
+        self.assertEqual(result["fields"][0]["value"], "2025-01-15")
+
 
 if __name__ == "__main__":
     unittest.main()

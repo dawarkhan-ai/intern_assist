@@ -194,7 +194,10 @@ async function performOllamaChat(prompt: string, opts: ChatOptions): Promise<str
         : controller.signal,
     })
     if (!res.ok) {
-      throw new Error(`Ollama answered HTTP ${res.status} for /api/chat`)
+      const detail = (await res.text()).trim().replace(/\s+/g, ' ').slice(0, 500)
+      throw new Error(
+        `Ollama answered HTTP ${res.status} for /api/chat${detail ? `: ${detail}` : ''}`,
+      )
     }
     const data = (await res.json()) as {
       message?: { content?: string }

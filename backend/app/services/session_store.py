@@ -54,6 +54,7 @@ TERMINAL_STATUSES = {COMPLETED, FAILED, CANCELLED}
 
 # Outcomes of wait_for_resume() (CANCELLED is shared with the status above)
 RESUMED = "resumed"
+SUBMITTED = "submitted"
 TIMEOUT = "timeout"
 
 # A terminal session is dropped from MEMORY once it has been settled for
@@ -257,7 +258,7 @@ class SessionStore:
             "Resumed by user — continuing the application flow.",
         )
 
-    def auto_resume_session(self, session_id: str) -> dict:
+    def auto_resume_session(self, session_id: str, *, submitted: bool = False) -> dict:
         """NEW — resume because the user's action was DETECTED in the
         shared browser (a Next/Submit-style click or the form page
         changing — see app/services/interaction_watch.py). Behaves like
@@ -267,9 +268,11 @@ class SessionStore:
             session_id,
             "Continuing automatically — your action in the "
             "shared browser was detected.",
+            outcome=SUBMITTED if submitted else RESUMED,
         )
 
-    def _resume_internal(self, session_id: str, message: str) -> dict:
+    def _resume_internal(self, session_id: str, message: str,
+                         outcome: str = RESUMED) -> dict:
         """Shared resume path. FIX — the status flip to RUNNING and the
         wake-up used to happen in TWO separate lock sections: the runner
         could re-pause (e.g. pause again on the very next page) between
@@ -295,7 +298,7 @@ class SessionStore:
             session["updated_at"] = _now()
             snapshot = dict(session)
             snapshot["events"] = list(session["events"])
-            self._outcomes[session_id] = RESUMED
+            self._outcomes[session_id] = outcome
             self._resume_events[session_id].set()
         self._mirror(snapshot)
         return snapshot

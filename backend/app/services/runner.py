@@ -154,6 +154,7 @@ def _make_interact_cb(session_id: str, cdp_port: int | None):
                 f"No manual action within {MANUAL_PAUSE_TIMEOUT_SECONDS}s — "
                 "run aborted."
             )
+        return outcome
     return interact
 
 
@@ -634,7 +635,7 @@ def run_job_application(url: str, session_id: str | None = None,
                     # runs that never upload it.
                     logger.warning("%s — resume upload will be skipped.", exc)
                     resume_path = None
-                run_application_flow(
+                submitted = run_application_flow(
                     page,
                     candidate_profile,
                     logger,
@@ -655,7 +656,12 @@ def run_job_application(url: str, session_id: str | None = None,
                     ),
                 )
                 summary["final_review"] = True
-                logger.info("Application flow finished at the Submit step.")
+                summary["submitted"] = bool(submitted)
+                if not submitted:
+                    raise RuntimeError(
+                        "Application flow ended without observing a Submit click."
+                    )
+                logger.info("Application submitted after an observed Submit click.")
 
             finally:
                 # 6. Resources cleanup — EVERY exit path (success, cancel,

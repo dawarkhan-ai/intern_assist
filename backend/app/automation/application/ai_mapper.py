@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from datetime import date
 
 # All AI inference runs on the user's computer via the browser AI bridge
 # (app/services/ai_broker.py) using the exact ModelEvaluation best-test
@@ -763,6 +764,23 @@ def ai_map(remaining_fields, candidate_profile,
             # ======================================
 
         options = field.get("options", [])
+
+        # HTML date inputs require ISO YYYY-MM-DD. A weak semantic match
+        # (for example candidate state "Bavaria" to a label like "Pick
+        # date...") must never be typed into a date widget as if it were
+        # valid profile data.
+        if value is not None and field_type == "date":
+            try:
+                date.fromisoformat(str(value).strip())
+            except (TypeError, ValueError):
+                logger.warning(
+                    "Rejecting non-ISO date mapping for field %s: %r",
+                    field.get("label") or field.get("id"), value,
+                )
+                value = None
+                value_source = None
+                manual_required = True
+                manual_reason = "No valid date in candidate profile; answer manually."
 
         if value is not None:
 

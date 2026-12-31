@@ -69,6 +69,7 @@ _OBSERVE_JS = """
   if (!window.__iaWatchInstalled) {
     window.__iaWatchInstalled = true;
     window.__iaNextClicks = 0;
+    window.__iaSubmitClicks = 0;
     const WORDS = ['next', 'submit', 'continue', 'finish', 'done',
                    'send', 'proceed', 'forward', 'apply', 'save', 'review'];
     const RX = new RegExp('\\\\b(' + WORDS.join('|') + ')\\\\b', 'i');
@@ -79,6 +80,9 @@ _OBSERVE_JS = """
       const label = ((el.innerText || el.value || '') + ' ' +
                      (el.getAttribute('aria-label') || '')).trim();
       if (RX.test(label)) window.__iaNextClicks += 1;
+      if (/\\b(submit|submit application|send application|complete application)\\b/i.test(label)) {
+        window.__iaSubmitClicks += 1;
+      }
     }, true);
   }
   const vis = (sel) => Array.from(document.querySelectorAll(sel))
@@ -93,7 +97,12 @@ _OBSERVE_JS = """
     .sort().slice(0, 30).join('|');
   return JSON.stringify({
     url: location.href,
+    // performance.timeOrigin changes on a full reload even when URL,
+    // controls and field counts are identical. Include it so refreshes
+    // also wake the runner and trigger a fresh scrape/parse/fill pass.
+    navigation: performance.timeOrigin,
     clicks: window.__iaNextClicks || 0,
+    submitClicks: window.__iaSubmitClicks || 0,
     buttons: buttons,
     fields: vis('input, textarea, select').length,
   });
@@ -104,6 +113,13 @@ _OBSERVE_JS = """
 def _clicks_of(fingerprint: str) -> int:
     try:
         return int(json.loads(fingerprint).get("clicks", 0))
+    except (ValueError, TypeError):
+        return 0
+
+
+def _submit_clicks_of(fingerprint: str) -> int:
+    try:
+        return int(json.loads(fingerprint).get("submitClicks", 0))
     except (ValueError, TypeError):
         return 0
 
@@ -153,9 +169,9 @@ class ManualActionWatcher:
                     continue
         return pages
 
-    def _auto_resume(self, why: str) -> None:
+    def _auto_resume(self, why: str, *, submitted: bool = False) -> None:
         try:
-            store.auto_resume_session(self._session_id)
+            store.auto_resume_session(self._session_id, submitted=submitted)
             logger.info(
                 "Auto-continue: resuming session %s — %s in the shared "
                 "browser.", self._session_id, why)
@@ -192,12 +208,12 @@ class ManualActionWatcher:
                     if self._stop.wait(POLL_INTERVAL_SECONDS):
                         return
 
-            # Grace period: the freshly filled page must settle (and the
-            # user needs a moment to orient) before the first fingerprint.
+            # Install the recorder before the grace period so an immediate
+            # user click is not lost, then wait for the page to settle before
+            # evaluating the first action/transition.
+            baseline = self._snapshot(browser)
             if self._stop.wait(AUTO_CONTINUE_GRACE_SECONDS):
                 return
-
-            baseline = self._snapshot(browser)
             changes = 0
             while not self._stop.is_set() and self._still_paused():
                 if self._stop.wait(POLL_INTERVAL_SECONDS):
@@ -217,7 +233,11 @@ class ManualActionWatcher:
                     for url, fp in current.items()
                 )
                 if clicked:
-                    self._auto_resume("a Next/Submit-style click")
+                    submitted = any(
+                        _submit_clicks_of(fp) > _submit_clicks_of(baseline.get(url, "{}"))
+                        for url, fp in current.items()
+                    )
+                    self._auto_resume("a Next/Submit-style click", submitted=submitted)
                     return
 
                 # 2) A stable page change — navigation, form step

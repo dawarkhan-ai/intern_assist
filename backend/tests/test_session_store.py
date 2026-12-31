@@ -5,6 +5,8 @@ from app.services.session_store import (
     AWAITING_MANUAL_ACTION,
     CANCELLED,
     COMPLETED,
+    RESUMED,
+    SUBMITTED,
     SessionStore,
 )
 
@@ -43,6 +45,15 @@ class SessionStoreTests(unittest.TestCase):
         self.store.cancel_session(self.session_id)
         with self.assertRaises(ValueError):
             self.store.resume_session(self.session_id)
+
+    def test_auto_resume_marks_submit_only_when_submit_click_was_observed(self):
+        self.store.pause_for_manual_action(self.session_id, "Review and submit")
+        self.store.auto_resume_session(self.session_id, submitted=False)
+        self.assertEqual(self.store.wait_for_resume(self.session_id, 0), RESUMED)
+
+        self.store.pause_for_manual_action(self.session_id, "Review and submit")
+        self.store.auto_resume_session(self.session_id, submitted=True)
+        self.assertEqual(self.store.wait_for_resume(self.session_id, 0), SUBMITTED)
 
 
 if __name__ == "__main__":

@@ -51,9 +51,10 @@ export function useAIBridge(runId: string | null, active: boolean) {
         inFlight.current = true
         let hadTask = false
         let failed = false
+        let task: AIBridgeTask | null = null
         try {
           const data = await api.nextAiTask(runId)
-          const task: AIBridgeTask | null = data.task
+          task = data.task
           if (task) {
             hadTask = true
             // 1–2. local inference on the user's machine
@@ -72,7 +73,16 @@ export function useAIBridge(runId: string | null, active: boolean) {
           const message =
             err instanceof Error ? err.message : String(err)
           setLastError(message)
-          // The backend expires the task on its own — keep polling.
+          // Answer an inference failure as empty immediately. The backend
+          // treats this as "no AI mapping" and continues with rule mappings
+          // instead of blocking the first-page fill until the broker timeout.
+          if (task) {
+            try {
+              await api.answerAiTask(runId, { task_id: task.id, answer: '' })
+            } catch {
+              // If the answer raced with task expiry, normal polling resumes.
+            }
+          }
         } finally {
           inFlight.current = false
         }

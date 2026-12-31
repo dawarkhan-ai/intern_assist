@@ -15,6 +15,7 @@ from app.automation.application.rule_mapper import rule_map
 from app.automation.application.ai_mapper import ai_map
 from app.automation.application.filler import fill
 from app.automation.application.exceptions import ApplicationCancelled
+from app.services.session_store import SUBMITTED
 from app.automation.application.app_utility import (
     click_next_button,
     merge,
@@ -27,14 +28,20 @@ def run_application_flow(page, candidate_profile, logger,
                          interact_cb=None, model=None, context=None,
                          listing_page=None, session_id=None,
                          cancel_check=None):
+    submit_observed = False
+
     def _pause(message):
+        nonlocal submit_observed
         if interact_cb is not None:
             # Raises ApplicationCancelled on cancel/timeout — a cancelled
             # run must abort IMMEDIATELY so the runner's finally block
             # closes the browser instead of pausing again on the next
             # loop iteration (the old loop swallowed this and kept the
             # Chrome window open forever on a cancelled run).
-            interact_cb(message)
+            outcome = interact_cb(message)
+            if outcome == SUBMITTED:
+                submit_observed = True
+            return outcome
         else:
             input(message)
 
@@ -128,7 +135,7 @@ def run_application_flow(page, candidate_profile, logger,
                     logger.info(
                         "Application tab closed after the form — treating "
                         "the application as submitted.")
-                    return True
+                    return submit_observed
                 _pause(
                     "The application tab was closed. Open the form again "
                     "in the browser, then press Enter..."
@@ -163,7 +170,7 @@ def run_application_flow(page, candidate_profile, logger,
                         logger.info(
                             "Form and Next/Submit buttons are gone — the "
                             "application looks submitted. Finishing.")
-                        return True
+                        return submit_observed
                 _pause(
                     "No form or Next/Submit button found on this page. "
                     "Check it manually, then press Enter (abort: Ctrl+C)..."
@@ -242,15 +249,15 @@ def run_application_flow(page, candidate_profile, logger,
 
             # 4. Final application page — stop and hand over to the user.
             if parsed_output["buttons"]["submit"]:
-                _pause(
+                outcome = _pause(
                     "Final application page detected. "
                     "Review everything and submit manually. "
                     "Press Enter after completion..."
                 )
-                logger.info(
-                    "Application workflow finished (final review by user)."
-                )
-                return True
+                if outcome == SUBMITTED:
+                    logger.info("Submit button click observed; application submitted.")
+                    return True
+                continue
 
             # 5. Mandatory field status
             if status == 0:

@@ -292,7 +292,9 @@ def _run_in_background(url: str, session_id: str,
 # browsers, displays and data are fully independent.
 # ---------------------------------------------------------------
 
-_run_queue: "queue.Queue[tuple[str, str, str, str | None, str | None, bool, str]]" = queue.Queue()
+_QueueItem = tuple[str, str, str, str | None, str | None, bool, str]
+_run_queue: "queue.Queue[_QueueItem]" = queue.Queue()
+_job_check_queue: "queue.Queue[_QueueItem]" = queue.Queue()
 _queue_worker_started = False
 _queue_worker_lock = threading.Lock()
 
@@ -319,9 +321,9 @@ def _wait_until_run_idle(session_id: str) -> None:
         time.sleep(_QUEUE_POLL_S)
 
 
-def _queue_worker() -> None:
+def _queue_worker(work_queue: "queue.Queue[_QueueItem]") -> None:
     while True:
-        session_id, url, user_id, elig_model, fm_model, skip_elig, stage = _run_queue.get()
+        session_id, url, user_id, elig_model, fm_model, skip_elig, stage = work_queue.get()
         try:
             try:
                 current = store.get_session(session_id)
@@ -355,16 +357,23 @@ def _queue_worker() -> None:
             thread.start()
             _wait_until_run_idle(session_id)
         finally:
-            _run_queue.task_done()
+            work_queue.task_done()
 
 
 def _ensure_queue_worker() -> None:
     global _queue_worker_started
     with _queue_worker_lock:
         if not _queue_worker_started:
-            thread = threading.Thread(target=_queue_worker, daemon=True,
-                                      name="application-queue-worker")
-            thread.start()
+            threading.Thread(target=_queue_worker, args=(_run_queue,), daemon=True,
+                             name="application-queue-worker").start()
+            # Eligibility scraping can overlap application form runs. AI
+            # requests are still serialized across tabs by the frontend's
+            # origin-wide Web Lock, so Ollama only runs one model at a time.
+            for index in range(3):
+                threading.Thread(
+                    target=_queue_worker, args=(_job_check_queue,), daemon=True,
+                    name=f"job-check-queue-worker-{index + 1}",
+                ).start()
             _queue_worker_started = True
 
 
@@ -441,7 +450,7 @@ def create_job_queue_batch(payload: JobQueueBatchCreate,
     for url in payload.urls:
         session = store.create_session(url, user_id=user_id, status=QUEUED)
         sessions.append(session)
-        _run_queue.put((
+        _job_check_queue.put((
             session["id"],
             session["url"],
             user_id,
