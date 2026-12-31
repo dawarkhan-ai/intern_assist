@@ -797,6 +797,11 @@ def ai_map(remaining_fields, candidate_profile,
         # 14. TEXT CONSTRAINT VALIDATION
         # ======================================
 
+        if isinstance(value, bool) and field_type not in (
+            "checkbox", "checkboxes", "radio", "radiogroup"
+        ):
+            value = "Yes" if value else "No"
+
         if value is not None and isinstance(value, str):
 
             max_length = constraints.get("max_length")

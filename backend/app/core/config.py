@@ -61,10 +61,12 @@ def _normalise_env_lines(path: Path) -> None:
         stripped = line.strip()
         if stripped and not stripped.startswith("#") \
                 and ("=" in stripped or ":" in stripped):
-            name, sep, value = (
-                stripped.partition("=") if "=" in stripped
-                else stripped.partition(":")
-            )
+            eq_idx = stripped.find("=")
+            colon_idx = stripped.find(":")
+            if colon_idx != -1 and (eq_idx == -1 or colon_idx < eq_idx):
+                name, sep, value = stripped.partition(":")
+            else:
+                name, sep, value = stripped.partition("=")
             name = name.strip()
             value = value.strip()
             if name and " " not in name:

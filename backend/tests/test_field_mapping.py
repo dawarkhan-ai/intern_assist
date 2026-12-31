@@ -163,6 +163,26 @@ class FieldMappingTests(unittest.TestCase):
             {"label": "No", "value": "0"},
         ], False)["value"], "0")
 
+    def test_ai_map_converts_bool_to_yes_no_for_text_fields(self):
+        import json
+        from unittest.mock import patch
+
+        profile = {
+            "experience": [{"company": "Acme", "duration": "2024 - Present"}],
+        }
+        reply = json.dumps({"mappings": [{
+            "field_id": "cur",
+            "mapping_type": "derived",
+            "mapped_profile_field": "experience[0].end_date (== 'Present')",
+        }]})
+        with patch("app.services.ai_broker.request_inference", return_value=reply):
+            result = ai_map(
+                {"fields": [{"id": "cur", "label": "Currently work here", "type": "text"}]},
+                profile,
+                session_id="s1",
+            )
+        self.assertEqual(result["fields"][0]["value"], "Yes")
+
 
 if __name__ == "__main__":
     unittest.main()
