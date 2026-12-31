@@ -25,6 +25,18 @@ class ConfigEnvTests(unittest.TestCase):
                 "# comment\n",
             )
 
+    def test_to_psycopg_url_preserves_unix_socket_slashes(self):
+        from app.db.engine import _to_psycopg_url
+
+        self.assertEqual(
+            _to_psycopg_url("postgresql:///localdb"),
+            "postgresql+psycopg:///localdb",
+        )
+        self.assertEqual(
+            _to_psycopg_url("postgresql://u:p@ep.neon.tech/neondb"),
+            "postgresql+psycopg://u:p@ep.neon.tech/neondb?sslmode=require",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

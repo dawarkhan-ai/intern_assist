@@ -53,8 +53,10 @@ def _to_psycopg_url(url: str) -> str:
     parts = urlsplit(url)
     if parts.scheme not in ("postgresql", "postgres"):
         return url
+    if not parts.netloc:
+        return f"postgresql+psycopg://{url.split('://', 1)[1]}"
     query = parse_qs(parts.query)
-    if parts.netloc and parts.hostname and not parts.hostname.startswith("/"):
+    if parts.hostname and not parts.hostname.startswith("/"):
         query.setdefault("sslmode", ["require"])
     return urlunsplit((
         "postgresql+psycopg",
