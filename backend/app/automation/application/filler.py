@@ -479,7 +479,7 @@ def fill(page, mapped_output, resume_path=None, config=None):
             if size_bytes > cfg["resume_max_mb"] * 1024 * 1024:
 
                 raise ValueError(
-                    f"Resume exceeds {cfg['resume_max_mb']} MB limit."
+                    f"Resume exceeds {cfg['resume_max_mb']:g} MB limit."
                 )
 
             result["filename"] = path.name

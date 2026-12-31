@@ -3,23 +3,19 @@
 The user uploads only the original PDF — this module turns it into the
 structured ``resume.json``-shaped data without any manual JSON editing:
 
-    1. raw text   — PyMuPDF (fitz) extracts the PDF's plain text
+    1. raw text   — PyMuPDF (fitz) extracts the PDF's plain text on the
+                    fly (GET /me/resume/text)
     2. structure  — the user's browser parses that text with THEIR OWN
                     local Ollama (frontend/src/lib/localAI.ts →
-                    parseResumeText) and posts the structured result
-                    back via POST /me/resume/parse {"resume": …}.
+                    parseResumeText) and merges it into the Candidate
+                    Profile form (PUT /me/profile).
 
 This module provides:
 
-* ``extract_pdf_text``      — step 1 (plain text, NOT AI), used by the
-                              upload endpoint to store the raw text
-                              with parse_status="pending".
-* ``shape_parsed_resume``   — validates + normalises the browser's
-                              JSON before it is stored.
-
-The raw text and the parse outcome are stored alongside the parsed
-JSON (``extracted_resumes`` table) so the AI evaluation step can reuse
-the text and re-parsing stays possible.
+* ``extract_pdf_text``      — step 1 (plain text, NOT AI), called by
+                              GET /me/resume/text.
+* ``shape_parsed_resume``   — validates + normalises a parsed resume
+                              dict.
 """
 
 from app.core.logging_utils import get_logger
@@ -305,11 +301,8 @@ def _looks_parsed(resume: dict) -> bool:
 
 
 def shape_parsed_resume(result) -> dict:
-    """Validate + normalise the BROWSER's parsed resume before it is
-    stored (POST /me/resume/parse {"resume": …}). Raises ValueError
-    when the payload is not usable — the endpoint turns that into a
-    parse_status="failed" row instead of a 400, so the raw text is
-    never lost."""
+    """Validate + normalise a parsed resume payload. Raises ValueError
+    when the payload is not usable."""
     if not isinstance(result, dict):
         raise ValueError("The parsed resume must be a JSON object.")
     shaped = _shape(result)

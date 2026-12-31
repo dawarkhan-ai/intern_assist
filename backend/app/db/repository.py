@@ -8,25 +8,22 @@ Callers:
    from arbitrary threads. These open their own short-lived session via
    ``app.db.engine.session_scope``.
 
-CHANGED — structured storage: the candidate profile and the parsed
-resume are no longer single JSON documents. They live in relational
-tables (profile_infos / profile_skills / profile_educations / … and
-resume_infos / resume_skills / …) and this module is the only place
-that assembles or decomposes the dict shapes used by the API and the
-form filler:
+CHANGED — structured storage (no JSON dumps): the candidate profile
+lives in relational tables (profile_infos / profile_extras /
+profile_skills / profile_educations / …) and this module is the only
+place that assembles or decomposes the dict shape used by the API and
+the form filler:
 
     profile dict (API/filler shape)              relational tables
     ─────────────────────────────────────        ─────────────────────
     personal_information.{...}            ⇄     profile_infos (+ profile_extras)
+    summary                               ⇄     profile_infos.summary
     education[], experience[], …          ⇄     profile_educations, …
     skills[]                              ⇄     profile_skills
     application_answers{q: a}             ⇄     profile_answers
 
-    resume dict (API/filler shape)               resume tables
-    personal_information.{...}            ⇄     resume_infos
-    education[], experience[], …          ⇄     resume_educations, …
-
-Personal-information keys that have no dedicated column are stored as
+Personal-information keys that have no dedicated column (including
+address_line1/2, city, state, postal_code, country) are stored as
 key/value rows in ``profile_extras`` — everything stays queryable,
 nothing is dropped, and no JSON blob is used anywhere.
 """
@@ -102,7 +99,6 @@ _PROFILE_INFO_COLUMNS = {
     "phone_country_code": "phone_country_code",
     "location": "location",
     "address": "location",
-    "city": "location",
     "linkedin": "linkedin",
     "linkedin_url": "linkedin",
     "github": "github",
@@ -195,17 +191,32 @@ def _write_profile_personal(db: Session, uid: uuid.UUID,
         info = ProfileInfo(user_id=uid)
         db.add(info)
 
-    # 1. Clear the old extras, then write the known columns.
+    # 1. Clear the old extras, then write canonical columns first so
+    # stale alias duplicates echoed back by GET /me/profile (e.g.
+    # "name" alongside edited "full_name", or "phone_number" alongside
+    # edited "phone") never overwrite the user's edited canonical value.
     db.execute(delete(ProfileExtra).where(ProfileExtra.user_id == uid))
     remaining = {}
+    canonical_values: dict[str, str] = {}
+    alias_values: dict[str, str] = {}
     for key, value in personal.items():
-        column = _PROFILE_INFO_COLUMNS.get(str(key).strip().lower())
+        norm_key = str(key).strip().lower()
+        column = _PROFILE_INFO_COLUMNS.get(norm_key)
         if column is None:
             text = _as_text(value)
             if text:
                 remaining[str(key)] = text
             continue
-        setattr(info, column, _as_text(value))
+        text = _as_text(value)
+        if norm_key == column:
+            canonical_values[column] = text
+        elif text and column not in alias_values:
+            alias_values[column] = text
+    for column in set(_PROFILE_INFO_COLUMNS.values()):
+        if column in canonical_values:
+            setattr(info, column, canonical_values[column])
+        elif column in alias_values:
+            setattr(info, column, alias_values[column])
     for key, value in remaining.items():
         db.add(ProfileExtra(user_id=uid, key=key, value=value))
     db.flush()
@@ -253,8 +264,12 @@ def _write_profile_sections(db: Session, uid: uuid.UUID,
     if isinstance(skills, list):
         db.execute(delete(ProfileSkill).where(ProfileSkill.user_id == uid))
         for position, item in enumerate(skills):
-            name = item if isinstance(item, str) else _as_text(
-                (item or {}).get("name"))
+            if isinstance(item, str):
+                name = item
+            elif isinstance(item, dict):
+                name = _as_text(item.get("name"))
+            else:
+                name = _as_text(item)
             if name.strip():
                 db.add(ProfileSkill(user_id=uid, position=position,
                                     name=name.strip()))

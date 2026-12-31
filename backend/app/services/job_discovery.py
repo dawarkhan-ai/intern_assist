@@ -98,6 +98,8 @@ def _fetch_remotive(query: str, location: str, limit: int) -> list[dict[str, Any
         params["search"] = query
     url = f"https://remotive.com/api/remote-jobs?{urllib.parse.urlencode(params)}"
     data = _fetch_json(url)
+    if not isinstance(data, dict):
+        return []
     jobs: list[dict[str, Any]] = []
     for item in data.get("jobs") or []:
         if not isinstance(item, dict):
@@ -132,6 +134,8 @@ def _fetch_arbeitnow(query: str, location: str, limit: int) -> list[dict[str, An
     del limit  # Arbeitnow returns a page of recent postings; we filter locally.
     url = "https://www.arbeitnow.com/api/job-board-api"
     data = _fetch_json(url)
+    if not isinstance(data, dict):
+        return []
     jobs: list[dict[str, Any]] = []
     for item in data.get("data") or []:
         if not isinstance(item, dict):
@@ -163,11 +167,13 @@ def _fetch_arbeitnow(query: str, location: str, limit: int) -> list[dict[str, An
 
 
 def _fetch_jobicy(query: str, location: str, limit: int) -> list[dict[str, Any]]:
-    params: dict[str, str] = {"count": str(max(limit * 2, 50))}
+    params: dict[str, str] = {"count": str(min(max(limit * 2, 50), 100))}
     if query:
         params["tag"] = query
     url = f"https://jobicy.com/api/v2/remote-jobs?{urllib.parse.urlencode(params)}"
     data = _fetch_json(url)
+    if not isinstance(data, dict):
+        return []
     jobs: list[dict[str, Any]] = []
     for item in data.get("jobs") or []:
         if not isinstance(item, dict):

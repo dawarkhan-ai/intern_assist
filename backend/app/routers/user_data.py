@@ -145,8 +145,7 @@ def download_my_resume(user: User = Depends(get_current_user)):
 @router.delete("/resume/current", status_code=204)
 def delete_my_current_resume(user: User = Depends(get_current_user),
                              db: Session = Depends(get_db)):
-    """Delete the current resume PDF (all versions remain in history).
-    The parsed data is reset too — it belonged to that PDF."""
+    """Delete the current resume PDF (older versions remain in history)."""
     from sqlalchemy import delete as _delete
 
     deleted = db.execute(

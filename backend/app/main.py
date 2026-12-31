@@ -35,8 +35,8 @@ API:
 
 CHANGED — no legacy mode: the database is REQUIRED (startup fails with
 a clear error when DATABASE_URL is missing or unreachable) and every
-run belongs to the logged-in user — their profile, parsed resume and
-PDF come from their own PostgreSQL rows. Sessions are mirrored into
+run belongs to the logged-in user — their profile and resume PDF come
+from their own PostgreSQL rows. Sessions are mirrored into
 application_history, so after a backend restart a finished run is still
 visible (read-only) via GET /applications/{id}.
 

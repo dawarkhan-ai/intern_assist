@@ -407,7 +407,7 @@ export async function parseResumeText(
       err instanceof Error ? err.message : 'Unknown local AI error.'
     return {
       resume: {},
-      error: `Local AI could not structure this resume (${message}). The raw text is saved — you can retry the parse.`,
+      error: `Local AI could not structure this resume (${message}). Your PDF is saved — you can retry the parse.`,
     }
   }
 }

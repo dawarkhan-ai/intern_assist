@@ -174,10 +174,11 @@ export default function MyDataPanel() {
       <section className="card">
         <h3 className="card-title">Resume</h3>
         <p className="card-sub">
-          Upload your PDF once — the backend stores the original file and
-          its text, and the local AI running <strong>on this computer</strong>{' '}
-          (your own Ollama) turns the text into a structured resume. Runs
-          started while you are logged in use <em>your</em> stored PDF.
+          Upload your PDF once — the backend stores the original file, extracts
+          its text on the fly, and the local AI running{' '}
+          <strong>on this computer</strong> (your own Ollama) auto-fills your
+          Candidate Profile form. Runs started while you are logged in use{' '}
+          <em>your</em> stored PDF.
         </p>
         {resumesQuery.isLoading ? (
           <p className="dim">Loading…</p>

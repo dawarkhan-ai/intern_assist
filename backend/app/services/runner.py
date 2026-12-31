@@ -6,11 +6,10 @@ Flow:
 
     1. Setup          open the job page in Chrome (visible window)
     2. Job details    jd_scrap → jd_parse (title, description, Apply button)
-    3. Data           the logged-in user's structured profile + parsed
-                      resume rows from PostgreSQL (storage.py)
+    3. Data           the logged-in user's structured profile and resume
+                      PDF from PostgreSQL (storage.py)
     4. Eligibility    local AI check — the prompt goes to the user's
-                      BROWSER (AI bridge) and runs on THEIR OWN Ollama;
-                      the backend-side client is only a fallback.
+                      BROWSER (AI bridge) and runs on THEIR OWN Ollama.
                       Stops when not eligible; the verdict is persisted
                       as an AIEvaluation.
     5. Application    click Apply, then walk page by page, filling fields.

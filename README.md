@@ -52,8 +52,9 @@ intern_assist/                 # Repository root
 │   ├── app/
 │   │   ├── core/              # config, logging, security
 │   │   ├── services/
-│   │   │   ├── ai_broker.py   # NEW — AI bridge: parks prompts for the browser
-│   │   │   ├── runner.py      # end-to-end run orchestration
+│   │   │   ├── ai_broker.py      # AI bridge: parks prompts for the browser
+│   │   │   ├── job_discovery.py  # Remotive, Arbeitnow, and Jobicy search
+│   │   │   ├── runner.py         # end-to-end run orchestration
 │   │   │   └── ...
 │   │   ├── automation/
 │   │   │   ├── ai_prompts/                            # per-model prompts & Ollama configs
@@ -67,14 +68,16 @@ intern_assist/                 # Repository root
 │
 └── frontend/
     ├── src/
-    │   ├── lib/localAI.ts             # Ollama client IN the browser
-    │   ├── lib/modelConfig.ts         # Per-task model config and benchmark tables
-    │   ├── lib/prompts/               # per-model prompts & Ollama configs
+    │   ├── lib/localAI.ts                 # Ollama client IN the browser
+    │   ├── lib/modelConfig.ts             # Per-task model config and benchmark tables
+    │   ├── lib/ollamaExecution.ts         # Serialized Ollama & GPU-model guard
+    │   ├── lib/prompts/                   # per-model prompts & Ollama configs
     │   │   └── resumeParsing.ts
-    │   ├── hooks/useAIBridge.ts       # Relays backend AI tasks to local Ollama
-    │   ├── hooks/useLocalAIStatus.ts  # Header chip probes Ollama directly
-    │   ├── components/ModelsPanel.tsx # Models tab (per-task model selection)
-    │   ├── components/MyDataPanel.tsx # PDF upload + local-AI profile auto-fill
+    │   ├── hooks/useAIBridge.ts           # Relays backend AI tasks to local Ollama
+    │   ├── hooks/useLocalAIStatus.ts      # Header chip probes Ollama directly
+    │   ├── components/JobDiscoveryPanel.tsx # Global job search (Remotive/Arbeitnow/Jobicy)
+    │   ├── components/ModelsPanel.tsx     # Models tab (per-task model selection)
+    │   ├── components/MyDataPanel.tsx     # PDF upload + local-AI profile auto-fill
     │   └── ...
     └── ...
 
@@ -396,6 +399,17 @@ never lose their consumer.
   (checked on every form page, not just between stages).
 * Eligibility checks that could NOT run (local AI unavailable) are
   persisted as `eligible = NULL` in `ai_evaluations` — never as a pass.
+  Their session summary uses `stopped: "skipped"` and the UI displays
+  them as **skipped** rather than "not eligible".
+* Profile saves prioritize canonical personal-info keys (e.g.
+  `full_name`, `phone`, `location`) over echoed alias duplicates
+  (`name`, `phone_number`, `address`), store `city` and address fields
+  in `profile_extras` without overwriting `location`, and keep
+  top-level `summary` in sync with `profile_infos.summary`.
+* Resume uploads accept PDFs up to 10 MB (`POST /me/resume`). During
+  form filling, the backend uses the portal's advertised max file size
+  when detected, keeps a 1 MB default for `.resume-section` widgets,
+  and allows up to 10 MB on generic ATS portals with no stated limit.
 * Resume uploads target the exact scraped file-input of the resume
   widget (not the first `input[type=file]` on the page), and a REQUIRED
   resume that cannot be uploaded pauses the run for the user instead of
@@ -507,6 +521,7 @@ Intern Assist uses structured PostgreSQL tables instead of storing the complete 
 |---|---|
 | User accounts | `users` |
 | Candidate personal information | `profile_infos` |
+| Extra profile fields (`address_line1`, `address_line2`, `city`, `state`, `postal_code`, `country`, custom keys) | `profile_extras` |
 | Candidate skills | `profile_skills` |
 | Education | `profile_educations` |
 | Experience | `profile_experiences` |
@@ -567,6 +582,10 @@ The backend asked the AI bridge but no tab answered:
 - Docker Compose commands must run from the repository root.
 - The Dockerfile's Playwright version must remain compatible with the Playwright base image.
 - Keep `DATABASE_URL`, `JWT_SECRET_KEY` and other secrets private.
+- **Production security:** always set a strong random `JWT_SECRET_KEY`
+  in `backend/.env` (never use the dev fallback) and restrict
+  `CORSMiddleware` `allow_origins` in `backend/app/main.py` to your
+  deployed frontend origin(s).
 
 ## 13. Development Checks
 

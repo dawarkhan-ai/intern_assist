@@ -295,7 +295,7 @@ export default function App() {
           {health && (
             <span
               className="chip"
-              title={health.database === 'connected' ? 'Neon PostgreSQL connected' : 'Database unavailable — legacy mode'}
+              title={health.database === 'connected' ? 'Neon PostgreSQL connected' : 'Database unavailable'}
             >
               db: {health.database ?? 'unknown'}
             </span>
@@ -499,7 +499,7 @@ export default function App() {
                   {user && (
                     <p>
                       You are logged in, so this run uses <strong>your</strong>{' '}
-                      stored profile, resume and PDF — and it is saved to your
+                      stored profile and resume PDF — and it is saved to your
                       history (My data → check them under the tabs).
                     </p>
                   )}

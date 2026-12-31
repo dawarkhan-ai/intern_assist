@@ -207,6 +207,20 @@ def run_application_flow(page, candidate_profile, logger,
             # page's resume widget — thread it into the filler so that on
             # forms with several uploads (resume + portfolio + …) the
             # resume does not go to the first generic input[type=file].
+            # Pass the scraped file-size limit when the portal advertises
+            # one; keep the 1 MB default for .resume-section widgets and
+            # allow up to 10 MB (matching POST /me/resume) on generic ATS
+            # portals that advertise no limit.
+            max_size_info = resume_upload_info.get("max_file_size") or {}
+            scraped_max_mb = None
+            if isinstance(max_size_info, dict) and max_size_info.get("value"):
+                try:
+                    raw_val = float(max_size_info["value"])
+                    unit = str(max_size_info.get("unit") or "MB").upper()
+                    if raw_val > 0:
+                        scraped_max_mb = raw_val / 1024.0 if unit == "KB" else raw_val
+                except (TypeError, ValueError):
+                    scraped_max_mb = None
             resume_cfg = {
                 "scraped_resume_file_input": (
                     (resume_upload_info.get("file_input") or {}).get("selector")
@@ -214,6 +228,10 @@ def run_application_flow(page, candidate_profile, logger,
                 ),
                 "resume_required": bool(resume_upload_info.get("required")),
             }
+            if scraped_max_mb is not None:
+                resume_cfg["resume_max_mb"] = scraped_max_mb
+            elif not resume_upload_info.get("section_found"):
+                resume_cfg["resume_max_mb"] = 10
             status = fill(
                 page,
                 mapped_output,
