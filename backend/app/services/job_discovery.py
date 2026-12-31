@@ -239,6 +239,7 @@ def discover_jobs(
         name = targets[0]
         merged = _FETCHERS[name](q_low, loc_low, safe_limit)
     else:
+        by_provider: dict[str, list[dict[str, Any]]] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets)) as pool:
             future_map = {
                 pool.submit(_FETCHERS[name], q_low, loc_low, safe_limit): name
@@ -247,11 +248,20 @@ def discover_jobs(
             for fut in concurrent.futures.as_completed(future_map):
                 name = future_map[fut]
                 try:
-                    merged.extend(fut.result())
+                    by_provider[name] = fut.result()
                 except JobDiscoveryError as exc:
                     errors[name] = str(exc)
                 except Exception as exc:
                     errors[name] = f"Unexpected error: {exc}"
+
+        # Interleave providers round-robin so a single fast/large source
+        # does not push other providers past `limit`.
+        ordered_buckets = [by_provider[name] for name in targets if by_provider.get(name)]
+        max_len = max((len(b) for b in ordered_buckets), default=0)
+        for idx in range(max_len):
+            for bucket in ordered_buckets:
+                if idx < len(bucket):
+                    merged.append(bucket[idx])
 
         if errors and not merged and len(errors) == len(targets):
             summary = "; ".join(f"{k}: {v}" for k, v in errors.items())

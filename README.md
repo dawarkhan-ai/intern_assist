@@ -421,7 +421,7 @@ never lose their consumer.
   sessions from tracking.
 
 If the tab is closed or the local AI is down, the task times out
-(`AI_BRIDGE_TIMEOUT_SECONDS`, default 90 s) and the run skips the AI
+(`AI_BRIDGE_TIMEOUT_SECONDS`, default 180 s) and the run skips the AI
 step — the run never hangs. **Keep the app tab open during runs** so
 the bridge can answer.
 
@@ -561,7 +561,7 @@ tooltip.
 
 The PDF is still stored in `resumes`. Fix the local AI per the table above (or pick another pulled model in the **Models** tab), then press **"Auto-fill profile (local AI)"** in **My data** — no re-upload needed.
 
-### A run log says "no browser answer within 90 s"
+### A run log says "no browser answer within 180 s"
 
 The backend asked the AI bridge but no tab answered:
 

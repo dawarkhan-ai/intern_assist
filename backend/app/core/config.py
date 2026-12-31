@@ -212,7 +212,7 @@ SKIP_ELIGIBILITY_IF_MODEL_UNAVAILABLE = _get_bool(
 # How long a run waits for the user's BROWSER to answer one AI bridge
 # request (browser poll + local inference on the user's machine). On
 # timeout the run skips the AI step — a run never hangs on the bridge.
-AI_BRIDGE_TIMEOUT_SECONDS = _get_int("AI_BRIDGE_TIMEOUT_SECONDS", 90)
+AI_BRIDGE_TIMEOUT_SECONDS = _get_int("AI_BRIDGE_TIMEOUT_SECONDS", 180)
 
 # ---------------------------------------------------------------
 # Browser automation

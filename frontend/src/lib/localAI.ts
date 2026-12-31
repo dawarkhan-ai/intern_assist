@@ -22,8 +22,8 @@ export const OLLAMA_URL: string = (
 ).replace(/\/+$/, '')
 
 /** Hard cap for one chat request. Must stay BELOW the backend's
- *  AI_BRIDGE_TIMEOUT_SECONDS (90 s by default). */
-const CHAT_TIMEOUT_MS = 85_000
+ *  AI_BRIDGE_TIMEOUT_SECONDS (180 s by default). */
+const CHAT_TIMEOUT_MS = 175_000
 
 export interface LocalAIStatus {
   reachable: boolean
