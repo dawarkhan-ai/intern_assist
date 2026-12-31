@@ -1230,7 +1230,7 @@ def pick_visible_button(page, buttons):
                 candidate = locator.nth(i)
                 if candidate.is_visible() and candidate.is_enabled():
                     out = dict(button)
-                    out["selector"] = f"({selector}) >> nth={i}"
+                    out["selector"] = f"{selector} >> nth={i}"
                     return out
         except Exception:
             continue
