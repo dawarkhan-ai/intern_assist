@@ -218,7 +218,12 @@ export function normalizeProfile(raw: Record<string, unknown> | null): Candidate
   if (!raw || typeof raw !== 'object') return base
   const personal = (raw.personal_information ?? {}) as Record<string, unknown>
   base.personal_information = { ...base.personal_information, ...personal } as PersonalInfo
-  base.summary = typeof raw.summary === 'string' ? raw.summary : ''
+  base.summary =
+    typeof raw.summary === 'string'
+      ? raw.summary
+      : typeof personal.summary === 'string'
+        ? personal.summary
+        : ''
   base.skills = Array.isArray(raw.skills)
     ? (raw.skills as unknown[]).map((s) => String(s).trim()).filter(Boolean)
     : []
@@ -310,10 +315,7 @@ function isProjectText(row: Record<string, unknown>): boolean {
 
 /** True when the row carries real technologies / a tech-stack key. */
 function looksLikeProject(row: Record<string, unknown>): boolean {
-  if ('technologies' in row || 'tech_stack' in row || 'tools' in row) return true
-  for (const [key, val] of Object.entries(row)) {
-    if (/tech|stack|tool|language|framework/.test(key) && val) return true
-  }
+  if (looksLikeProjectStrict(row)) return true
   // No tech key — a build-style description/name with no employer marks
   // a project the model simply emitted without technologies.
   if (!looksLikeExperience(row) && isProjectText(row)) return true
@@ -335,9 +337,11 @@ function looksLikeExperience(row: Record<string, unknown>): boolean {
 /** Tech-key-only project check (used by looksLikeExperience without
  * recursing into looksLikeProject, which calls back into it). */
 function looksLikeProjectStrict(row: Record<string, unknown>): boolean {
-  if ('technologies' in row || 'tech_stack' in row || 'tools' in row) return true
+  if (techValue(row).length > 0) return true
   for (const [key, val] of Object.entries(row)) {
-    if (/tech|stack|tool|language|framework/.test(key) && val) return true
+    if (/tech|stack|tool|language|framework/.test(key)) {
+      if (Array.isArray(val) ? val.length > 0 : Boolean(val)) return true
+    }
   }
   return false
 }

@@ -74,7 +74,10 @@ def _normalise_env_lines(path: Path) -> None:
                 line = new_line
         fixed.append(line)
     if changed:
-        path.write_text("\n".join(fixed) + "\n", encoding="utf-8")
+        try:
+            path.write_text("\n".join(fixed) + "\n", encoding="utf-8")
+        except OSError:
+            pass
 
 
 def load_env_file() -> Path | None:

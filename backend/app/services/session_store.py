@@ -143,8 +143,9 @@ class SessionStore:
             self._sessions[session_id] = session
             self._resume_events[session_id] = threading.Event()
             self._outcomes[session_id] = None
-        self._mirror(session)
-        return dict(session)
+            snapshot = {**session, "events": list(session["events"])}
+        self._mirror(snapshot)
+        return snapshot
 
     def get_session(self, session_id: str) -> dict:
         with self._lock:
@@ -197,7 +198,7 @@ class SessionStore:
             if result is not None:
                 session["result"] = result
             session["updated_at"] = _now()
-            snapshot = dict(session)
+            snapshot = {**session, "events": list(session["events"])}
         self._mirror(snapshot)
         return snapshot
 

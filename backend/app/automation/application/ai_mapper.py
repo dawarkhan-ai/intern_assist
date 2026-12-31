@@ -141,7 +141,7 @@ def _resolve_profile_path(mapped_path: str | None, mapping_type: str | None,
     if norm == "github_or_portfolio":
         return _pick("github", "portfolio", "github_or_portfolio", "website")
     if norm == "summary":
-        return candidate_profile.get("summary") or None
+        return candidate_profile.get("summary") or cand_p.get("summary") or None
     if norm == "skills":
         sk = candidate_profile.get("skills") or []
         return ", ".join(str(s) for s in sk) if isinstance(sk, list) and sk else None
@@ -156,7 +156,7 @@ def _resolve_profile_path(mapped_path: str | None, mapping_type: str | None,
             return ", ".join(p.get("name", str(p)) if isinstance(p, dict) else str(p) for p in projs)
         return None
     if norm.startswith("languages"):
-        langs = candidate_profile.get("languages") or []
+        langs = candidate_profile.get("languages") or cand_p.get("languages") or []
         return ", ".join(str(l) for l in langs) if isinstance(langs, list) and langs else None
 
     m_arr = re.match(r"^(experience|education)\[(\d+)\]\.([a-z_]+)", norm)

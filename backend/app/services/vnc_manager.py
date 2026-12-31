@@ -344,22 +344,30 @@ class VncManager:
                                    "pair down.", session_id)
                     self._teardown_locked(session_id)
                     return None
-                if vnc is None or vnc.proc.poll() is not None:
-                    # Heal only when the previous attempt is not brand new
-                    # (concurrent polls would otherwise race here).
-                    now = time.monotonic()
-                    if now - self._last_heal.get(session_id, 0.0) < self.HEAL_COOLDOWN_S:
-                        return None
-                    self._last_heal[session_id] = now
-                    new_handle = self._respawn_vnc_locked(session_id, handle)
-                    if new_handle is not None:
-                        self._last_error.pop(session_id, None)
-                        return new_handle
-                    self._last_error[session_id] = (
-                        "The VNC server of this run died and the automatic "
-                        "restart failed. The run keeps going; the live view "
-                        "will retry on the next check.")
+                # x11vnc is dead OR stopped answering RFB banners.
+                # Stop the old x11vnc process (if still running) and
+                # respawn it on the same display instead of leaking the
+                # entire Xvfb/x11vnc pair by falling through to _start_pair_locked.
+                now = time.monotonic()
+                if now - self._last_heal.get(session_id, 0.0) < self.HEAL_COOLDOWN_S:
                     return None
+                self._last_heal[session_id] = now
+                if vnc is not None and vnc.proc.poll() is None:
+                    logger.warning(
+                        "Session %s: x11vnc is running but not speaking RFB — "
+                        "restarting it on display :%d.",
+                        session_id, handle.display,
+                    )
+                    vnc.stop()
+                new_handle = self._respawn_vnc_locked(session_id, handle)
+                if new_handle is not None:
+                    self._last_error.pop(session_id, None)
+                    return new_handle
+                self._last_error[session_id] = (
+                    "The VNC server of this run died and the automatic "
+                    "restart failed. The run keeps going; the live view "
+                    "will retry on the next check.")
+                return None
 
             # No handle at all — start a fresh pair.
             return self._start_pair_locked(session_id)

@@ -994,8 +994,8 @@ def app_scrap(page):
                     // Escape quotes/backslashes — a button text
                     // containing " broke the :has-text() selector.
                     const safeText = text.replace(
-                        /[\\"]/g,
-                        "\\$&"
+                        /[\\\\"]/g,
+                        "\\\\$&"
                     );
                     return `${tag}:has-text("${safeText}")`;
                 }

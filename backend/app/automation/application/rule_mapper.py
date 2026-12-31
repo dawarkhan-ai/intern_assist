@@ -566,7 +566,7 @@ def rule_map(fields, candidate_profile):
         # SAVE MATCHED / UNMATCHED
         # ==========================================
 
-        if value is not None or (intent is not None and manual_required):
+        if value is not None or manual_required:
 
             mapped_fields.append({
 

@@ -54,12 +54,12 @@ def _summarize_candidate(candidate_profile: Any) -> str:
 
     full_name = personal.get("full_name") or prof.get("full_name") or ""
     location = personal.get("location") or prof.get("location") or ""
-    summary = prof.get("summary") or ""
+    summary = prof.get("summary") or personal.get("summary") or ""
     skills = prof.get("skills") or []
     experiences = prof.get("experience") or []
     educations = prof.get("education") or []
     certifications = prof.get("certifications") or []
-    languages = prof.get("languages") or []
+    languages = prof.get("languages") or personal.get("languages") or []
 
     def _exp_period(e: dict) -> str:
         if e.get("duration"):

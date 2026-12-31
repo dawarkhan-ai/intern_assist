@@ -326,7 +326,11 @@ def run_job_eligibility_check(
                     if isinstance(eligibility_result, dict)
                     else None
                 )
-                summary["stopped"] = None if eligible else "not_eligible"
+                summary["stopped"] = (
+                    "skipped"
+                    if skipped
+                    else (None if eligible else "not_eligible")
+                )
 
                 if session_id:
                     # A skipped check (local AI unavailable) must be honest

@@ -58,7 +58,10 @@ def profile_value(intent, profile, field):
         return None
 
     if intent == "summary":
-        value = profile.get("summary")
+        personal = profile.get("personal_information") or {}
+        value = profile.get("summary") or (
+            personal.get("summary") if isinstance(personal, dict) else None
+        )
     elif intent == "certifications":
         certs = profile.get("certifications") or []
         value = [item.get("name") if isinstance(item, dict) else item for item in certs] if isinstance(certs, list) else None

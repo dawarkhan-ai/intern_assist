@@ -121,10 +121,10 @@ def _rebalance_sections(resume: dict) -> dict:
         return []
 
     def _has_tech_key(row: dict) -> bool:
-        if any(k in row for k in ("technologies", "tech_stack", "tools")):
+        if _tech_value(row):
             return True
         return any(
-            any(h in _text(key) for h in _TECH_HINTS) and val
+            any(h in _text(key) for h in _TECH_HINTS) and bool(val)
             for key, val in row.items()
         )
 

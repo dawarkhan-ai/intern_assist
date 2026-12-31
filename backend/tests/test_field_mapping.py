@@ -88,6 +88,27 @@ class FieldMappingTests(unittest.TestCase):
         result, _ = rule_map([field], self.profile)
         self.assertIsNone(result["fields"][0]["value"])
 
+    def test_summary_falls_back_to_personal_information(self):
+        from app.automation.job_details.eligibility_checker import _summarize_candidate
+
+        profile = {
+            "personal_information": {"full_name": "Aarav Mehta", "summary": "Backend engineer."},
+            "skills": ["Python"],
+        }
+        result, remaining = rule_map([{"id": "bio", "label": "Professional bio"}], profile)
+        self.assertIsNone(remaining)
+        self.assertEqual(result["fields"][0]["value"], "Backend engineer.")
+        self.assertEqual(_resolve_profile_path("summary", "direct", profile), "Backend engineer.")
+        self.assertIn("Summary: Backend engineer.", _summarize_candidate(profile))
+
+    def test_manual_declaration_is_not_forwarded_to_ai(self):
+        field = {"id": "sponsorship", "label": "Do you require visa sponsorship?", "type": "text", "required": True}
+        rules, remaining = rule_map([field], self.profile)
+        self.assertIsNone(remaining)
+        self.assertEqual(len(rules["manual_required_fields"]), 1)
+        self.assertTrue(rules["fields"][0]["manual_required"])
+        self.assertIsNone(rules["fields"][0]["value"])
+
 
 if __name__ == "__main__":
     unittest.main()

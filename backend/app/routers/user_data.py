@@ -129,11 +129,16 @@ def download_my_resume(user: User = Depends(get_current_user)):
     row = db_service.get_current_resume_file(user.id)
     if row is None:
         raise HTTPException(404, "No resume uploaded yet — POST /me/resume.")
+    safe_name = (
+        row.filename.replace("\\", "/").rsplit("/", 1)[-1]
+        .replace('"', "").replace("\r", "").replace("\n", "")
+        .strip()
+        or "resume.pdf"
+    )
     return Response(
         content=row.content,
         media_type=row.content_type or "application/pdf",
-        headers={"Content-Disposition":
-                 f'inline; filename="{row.filename}"'},
+        headers={"Content-Disposition": f'inline; filename="{safe_name}"'},
     )
 
 

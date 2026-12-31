@@ -52,13 +52,17 @@ export default function StatusCard({
 
       {run.result?.eligible !== undefined && (
         <div className="verdict-row">
-          {eligible === true && <span className="verdict verdict-ok">Eligible — applying</span>}
-          {eligible === false && (
+          {run.result.skipped === true ? (
+            <span className="verdict">Check skipped — local AI unavailable</span>
+          ) : eligible === true ? (
+            <span className="verdict verdict-ok">Eligible — applying</span>
+          ) : eligible === false ? (
             <span className="verdict verdict-bad">
               Not eligible{run.result.stopped === 'not_eligible' ? ' — run stopped' : ''}
             </span>
+          ) : (
+            <span className="verdict">Eligibility unknown</span>
           )}
-          {eligible === null && <span className="verdict">Eligibility unknown</span>}
         </div>
       )}
 

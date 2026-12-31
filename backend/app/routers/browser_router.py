@@ -305,21 +305,31 @@ async def browser_stream(websocket: WebSocket, session_id: str):
         except Exception as exc:  # noqa: BLE001
             logger.debug("VNC bridge vnc-side error: %s", exc)
 
-    # Both directions run concurrently; the pair ends when EITHER side
-    # closes (a stopped run stops x11vnc → the read returns EOF).
+    # Both directions run concurrently; cancel the remaining task when
+    # EITHER side closes so the viewer slot and TCP writer are released
+    # immediately instead of waiting on the peer.
+    tasks = [
+        asyncio.create_task(_pump_to_client()),
+        asyncio.create_task(_pump_to_vnc()),
+    ]
     try:
-        await asyncio.gather(_pump_to_client(), _pump_to_vnc())
+        _done, pending = await asyncio.wait(
+            tasks, return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
     finally:
         # Always release the viewer slot — even on an exception inside a
         # pump — so the manager's self-heal can resume probing the port
         # once no one is watching.
         vnc_manager.release_viewer(session_id)
-
-    writer.close()
-    try:
-        await writer.wait_closed()
-    except Exception:  # noqa: BLE001 — cleanup only
-        pass
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:  # noqa: BLE001 — cleanup only
+            pass
     logger.info("VNC bridge closed: session %s.", session_id)
 
 

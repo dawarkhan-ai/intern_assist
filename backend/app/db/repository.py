@@ -265,7 +265,7 @@ def _write_profile_sections(db: Session, uid: uuid.UUID,
             db, uid, ProfileEducation, education,
             lambda u, p, item: ProfileEducation(
                 user_id=u, position=p,
-                degree=_as_text(item.get("degree") or item.get("institution")),
+                degree=_as_text(item.get("degree") or item.get("qualification")),
                 institution=_as_text(item.get("institution")),
                 year=_as_text(item.get("year")),
                 grade=_as_text(item.get("grade") or item.get("gpa")),
@@ -385,6 +385,7 @@ def profile_as_dict(user_id: str | uuid.UUID) -> dict | None:
 
             return {
                 "personal_information": personal,
+                "summary": info.summary or "",
                 "skills": skills,
                 "education": education,
                 "experience": experience,
@@ -407,8 +408,20 @@ def store_profile(user_id: str | uuid.UUID, profile: dict) -> dict | None:
     try:
         with session_scope() as db:
             personal = profile.get("personal_information")
+            has_top_summary = "summary" in profile and profile.get("summary") is not None
             if isinstance(personal, dict):
-                _write_profile_personal(db, uid, personal)
+                merged_personal = dict(personal)
+                if has_top_summary:
+                    merged_personal["summary"] = profile.get("summary")
+                _write_profile_personal(db, uid, merged_personal)
+            else:
+                info = db.scalar(select(ProfileInfo).where(ProfileInfo.user_id == uid))
+                if info is None:
+                    info = ProfileInfo(user_id=uid)
+                    db.add(info)
+                if has_top_summary:
+                    info.summary = _as_text(profile.get("summary"))
+                db.flush()
             _write_profile_sections(db, uid, profile)
         return profile_as_dict(user_id)
     except Exception as exc:  # noqa: BLE001
@@ -522,7 +535,7 @@ def record_evaluation(user_id: str | uuid.UUID | None, session_id: str | None,
         if not isinstance(eligible, bool):
             eligible = None
         score = raw.get("matching_score") if raw else None
-        if not isinstance(score, (int, float)):
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
             score = None
         else:
             score = int(score)

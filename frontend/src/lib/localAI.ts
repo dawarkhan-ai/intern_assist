@@ -206,7 +206,11 @@ async function performOllamaChat(prompt: string, opts: ChatOptions): Promise<str
     return content
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('Ollama request timed out')
+      throw new Error(
+        opts.signal?.aborted
+          ? 'Ollama request aborted'
+          : 'Ollama request timed out',
+      )
     }
     throw err instanceof Error ? err : new Error(String(err))
   } finally {
@@ -269,7 +273,12 @@ function listOfDicts(value: unknown): Record<string, unknown>[] {
 /** Force either ModelEvaluation's flat schema OR intern_assist's nested
  *  schema into the canonical resume.json shape. */
 export function shapeResume(result: Record<string, unknown>): Record<string, unknown> {
-  const personalRaw = listOfDicts(result.personal_information)[0] ?? {}
+  const personalRaw =
+    typeof result.personal_information === 'object' &&
+    result.personal_information !== null &&
+    !Array.isArray(result.personal_information)
+      ? (result.personal_information as Record<string, unknown>)
+      : (listOfDicts(result.personal_information)[0] ?? {})
   const skillsRaw = Array.isArray(result.skills) ? result.skills : []
 
   const githubOrPortfolio = str(result.github_or_portfolio)

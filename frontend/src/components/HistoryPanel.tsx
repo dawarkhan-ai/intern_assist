@@ -91,11 +91,13 @@ export default function HistoryPanel({ onOpenRun }: { onOpenRun?: (sessionId: st
                     </span>
                   </td>
                   <td>
-                    {item.result?.eligible === true
-                      ? '✓ eligible'
-                      : item.result?.eligible === false
-                        ? '✗ not eligible'
-                        : '—'}
+                    {item.result?.skipped === true
+                      ? 'skipped'
+                      : item.result?.eligible === true
+                        ? '✓ eligible'
+                        : item.result?.eligible === false
+                          ? '✗ not eligible'
+                          : '—'}
                   </td>
                   <td className="history-msg" title={item.error ?? undefined}>
                     {item.error ?? item.last_message ?? '—'}

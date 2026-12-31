@@ -26,3 +26,10 @@ test('normalization accepts alternate project field names and technology strings
   assert.equal(result.projects[0].name, 'Planner')
   assert.deepEqual(result.projects[0].technologies, ['React', 'TypeScript'])
 })
+
+test('normalization reads summary from personal_information fallback', () => {
+  const result = normalizeProfile({
+    personal_information: { full_name: 'Example', summary: 'Nested summary' },
+  })
+  assert.equal(result.summary, 'Nested summary')
+})
