@@ -20,8 +20,8 @@ HOW:
     way to observe a browser from outside its owning thread.
   * On every poll a small JS snippet runs in each live page: a
     one-time click recorder (idempotent — it survives navigation
-    re-installs) plus a cheap page fingerprint: URL + visible button
-    labels + count of visible input fields.
+    re-installs) plus a cheap page fingerprint: URL + document
+    generation + visible button labels + count of visible input fields.
   * Auto-resume fires when EITHER
       - the user clicks a Next/Submit-style button (word-boundary match
         on next / submit / continue / finish / done / send / proceed /
@@ -69,16 +69,34 @@ _OBSERVE_JS = """
   if (!window.__iaWatchInstalled) {
     window.__iaWatchInstalled = true;
     window.__iaNextClicks = 0;
+    try {
+      window.__iaSubmitClicks = Number(
+        sessionStorage.getItem('__iaSubmitClicks') || 0);
+    } catch (_) {
+      window.__iaSubmitClicks = 0;
+    }
     const WORDS = ['next', 'submit', 'continue', 'finish', 'done',
                    'send', 'proceed', 'forward', 'apply', 'save', 'review'];
     const RX = new RegExp('\\\\b(' + WORDS.join('|') + ')\\\\b', 'i');
+    const SUBMIT_RX = /\\b(submit|finish|apply)\\b|complete application|send application/i;
+    const NON_SUBMIT_RX = /\\b(next|continue|proceed|save|review|back|previous)\\b/i;
     document.addEventListener('click', (e) => {
       const el = e.target.closest(
         'button, input[type=submit], input[type=button], a, [role=button]');
       if (!el) return;
       const label = ((el.innerText || el.value || '') + ' ' +
                      (el.getAttribute('aria-label') || '')).trim();
-      if (RX.test(label)) window.__iaNextClicks += 1;
+      if (RX.test(label)) {
+        window.__iaNextClicks += 1;
+        if (SUBMIT_RX.test(label) ||
+            (el.matches('input[type=submit]') && !NON_SUBMIT_RX.test(label))) {
+          window.__iaSubmitClicks += 1;
+          try {
+            sessionStorage.setItem(
+              '__iaSubmitClicks', String(window.__iaSubmitClicks));
+          } catch (_) {}
+        }
+      }
     }, true);
   }
   const vis = (sel) => Array.from(document.querySelectorAll(sel))
@@ -93,7 +111,9 @@ _OBSERVE_JS = """
     .sort().slice(0, 30).join('|');
   return JSON.stringify({
     url: location.href,
+    document: Math.round(performance.timeOrigin),
     clicks: window.__iaNextClicks || 0,
+    submitClicks: window.__iaSubmitClicks || 0,
     buttons: buttons,
     fields: vis('input, textarea, select').length,
   });
@@ -108,6 +128,21 @@ def _clicks_of(fingerprint: str) -> int:
         return 0
 
 
+def _submit_clicks_of(fingerprint: str) -> int:
+    try:
+        return int(json.loads(fingerprint).get("submitClicks", 0))
+    except (ValueError, TypeError):
+        return 0
+
+
+def _submit_was_clicked(current: dict, baseline: dict) -> bool:
+    return any(
+        _submit_clicks_of(fingerprint)
+        > _submit_clicks_of(baseline.get(url, "{}"))
+        for url, fingerprint in current.items()
+    )
+
+
 class ManualActionWatcher:
     """Watch one paused session's shared browser; see module docstring."""
 
@@ -115,6 +150,7 @@ class ManualActionWatcher:
         self._session_id = session_id
         self._cdp_port = cdp_port
         self._stop = threading.Event()
+        self._action: str | None = None
         self._thread = threading.Thread(
             target=self._run, daemon=True,
             name=f"auto-continue-{session_id}",
@@ -125,6 +161,10 @@ class ManualActionWatcher:
 
     def stop(self) -> None:
         self._stop.set()
+
+    @property
+    def action(self) -> str | None:
+        return self._action
 
     # -- internals ----------------------------------------------------
 
@@ -153,7 +193,8 @@ class ManualActionWatcher:
                     continue
         return pages
 
-    def _auto_resume(self, why: str) -> None:
+    def _auto_resume(self, why: str, action: str | None = None) -> None:
+        self._action = action
         try:
             store.auto_resume_session(self._session_id)
             logger.info(
@@ -192,12 +233,12 @@ class ManualActionWatcher:
                     if self._stop.wait(POLL_INTERVAL_SECONDS):
                         return
 
-            # Grace period: the freshly filled page must settle (and the
-            # user needs a moment to orient) before the first fingerprint.
+            # Capture the baseline before the grace period so a refresh or
+            # page transition during that period is not lost.
+            baseline = self._snapshot(browser)
             if self._stop.wait(AUTO_CONTINUE_GRACE_SECONDS):
                 return
 
-            baseline = self._snapshot(browser)
             changes = 0
             while not self._stop.is_set() and self._still_paused():
                 if self._stop.wait(POLL_INTERVAL_SECONDS):
@@ -211,17 +252,25 @@ class ManualActionWatcher:
                     continue
                 failures = 0
 
-                # 1) A Next/Submit-style click — the strongest signal.
+                # Only a Submit click can qualify as a submission.
+                if _submit_was_clicked(current, baseline):
+                    self._auto_resume("a Submit button click", action="submit")
+                    return
+
+                # Other action clicks resume the flow so it can scrape
+                # the current page again, but never count as submission.
                 clicked = any(
                     _clicks_of(fp) > _clicks_of(baseline.get(url, "{}"))
                     for url, fp in current.items()
                 )
                 if clicked:
-                    self._auto_resume("a Next/Submit-style click")
+                    self._auto_resume(
+                        "a Next/Submit-style click", action="click"
+                    )
                     return
 
-                # 2) A stable page change — navigation, form step
-                #    advancing, the form disappearing after a submit.
+                # A stable page change, including a refresh at the same
+                # URL (the document generation changes).
                 if current != baseline:
                     changes += 1
                     if changes >= REQUIRED_STABLE_CHANGES:

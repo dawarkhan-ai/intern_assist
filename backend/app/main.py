@@ -40,8 +40,9 @@ from their own PostgreSQL rows. Sessions are mirrored into
 application_history, so after a backend restart a finished run is still
 visible (read-only) via GET /applications/{id}.
 
-The tool never submits the application itself: when the Submit button is
-detected the run stops and waits for your final review.
+The tool never clicks Submit itself. It waits for the user to review and
+click the final Submit button; a run is completed only after that click is
+observed and the portal leaves the application form.
 """
 
 import queue
@@ -278,22 +279,26 @@ def _run_in_background(url: str, session_id: str,
 
 
 # ---------------------------------------------------------------
-# Sequential queue (POST /applications/batch)
+# Independent queues (POST /jobs/batch and /applications/batch)
 #
-# Up to 10 URLs per batch. ACTIVE automation stays strictly one-at-a-time:
-# the worker waits until the current run is no longer automating before it
-# starts the next one. A queued run can be cancelled like any other —
-# the worker skips CANCELLED sessions when it reaches them.
+# Each queue has one worker. Application runs remain sequential with each
+# other, as do eligibility checks, but an eligible application can start
+# while the Job Queue keeps filtering later jobs. Browser-side Ollama
+# inference is serialized by the frontend's shared Web Lock.
 #
 # A run paused in ``awaiting_manual_action`` does NOT block the queue:
 # it waits for the HUMAN, not the machine, so the queue moves on as soon
 # as the current run is paused for manual action (or terminal). Resuming
-# the paused run later simply means two runs can be alive at once; their
-# browsers, displays and data are fully independent.
+# the paused run later simply means multiple runs can be alive at once;
+# their browsers, displays and data are fully independent.
 # ---------------------------------------------------------------
 
-_run_queue: "queue.Queue[tuple[str, str, str, str | None, str | None, bool, str]]" = queue.Queue()
-_queue_worker_started = False
+_QueueItem = tuple[str, str, str, str | None, str | None, bool, str]
+_run_queues: dict[str, "queue.Queue[_QueueItem]"] = {
+    "job_queue": queue.Queue(),
+    "application_queue": queue.Queue(),
+}
+_queue_workers_started: set[str] = set()
 _queue_worker_lock = threading.Lock()
 
 _QUEUE_POLL_S = 0.5  # how often the worker re-checks the current run
@@ -319,9 +324,10 @@ def _wait_until_run_idle(session_id: str) -> None:
         time.sleep(_QUEUE_POLL_S)
 
 
-def _queue_worker() -> None:
+def _queue_worker(stage: str) -> None:
+    work_queue = _run_queues[stage]
     while True:
-        session_id, url, user_id, elig_model, fm_model, skip_elig, stage = _run_queue.get()
+        session_id, url, user_id, elig_model, fm_model, skip_elig, _ = work_queue.get()
         try:
             try:
                 current = store.get_session(session_id)
@@ -355,17 +361,19 @@ def _queue_worker() -> None:
             thread.start()
             _wait_until_run_idle(session_id)
         finally:
-            _run_queue.task_done()
+            work_queue.task_done()
 
 
-def _ensure_queue_worker() -> None:
-    global _queue_worker_started
+def _ensure_queue_worker(stage: str) -> None:
+    if stage not in _run_queues:
+        raise ValueError(f"Unknown run queue: {stage}")
     with _queue_worker_lock:
-        if not _queue_worker_started:
+        if stage not in _queue_workers_started:
             thread = threading.Thread(target=_queue_worker, daemon=True,
-                                      name="application-queue-worker")
+                                      args=(stage,),
+                                      name=f"{stage}-worker")
             thread.start()
-            _queue_worker_started = True
+            _queue_workers_started.add(stage)
 
 
 # ---------------------------------------------------------------
@@ -393,14 +401,11 @@ def create_application(payload: ApplicationCreate,
     GET /applications/{id}. Requires a logged-in user — the run reads
     that user's profile/resume from PostgreSQL and belongs to them.
 
-    The run goes through the SAME one-at-a-time queue as
-    /applications/batch: starting it directly (its own thread) used to
-    run a SECOND browser while a queued run was still automating —
-    exactly what the queue exists to prevent."""
+    The run goes through the one-at-a-time Application Queue worker."""
     user_id = str(user.id)
     session = store.create_session(str(payload.url).strip(), user_id=user_id,
                                     status=QUEUED)
-    _run_queue.put((
+    _run_queues["application_queue"].put((
         session["id"],
         session["url"],
         user_id,
@@ -409,7 +414,7 @@ def create_application(payload: ApplicationCreate,
         payload.skip_eligibility,
         "application_queue",
     ))
-    _ensure_queue_worker()
+    _ensure_queue_worker("application_queue")
     logger.info("Queued session %s for user %s (%s)",
                 session["id"], user_id, session["url"])
     return {"session": session}
@@ -441,7 +446,7 @@ def create_job_queue_batch(payload: JobQueueBatchCreate,
     for url in payload.urls:
         session = store.create_session(url, user_id=user_id, status=QUEUED)
         sessions.append(session)
-        _run_queue.put((
+        _run_queues["job_queue"].put((
             session["id"],
             session["url"],
             user_id,
@@ -450,7 +455,7 @@ def create_job_queue_batch(payload: JobQueueBatchCreate,
             False,
             "job_queue",
         ))
-    _ensure_queue_worker()
+    _ensure_queue_worker("job_queue")
     logger.info("Queued %d job eligibility check(s) for user %s", len(sessions), user_id)
     return {"sessions": sessions, "queued": len(sessions)}
 
@@ -466,7 +471,7 @@ def create_application_batch(payload: ApplicationBatchCreate,
     for url in payload.urls:
         session = store.create_session(url, user_id=user_id, status=QUEUED)
         sessions.append(session)
-        _run_queue.put((
+        _run_queues["application_queue"].put((
             session["id"],
             session["url"],
             user_id,
@@ -475,7 +480,7 @@ def create_application_batch(payload: ApplicationBatchCreate,
             payload.skip_eligibility,
             "application_queue",
         ))
-    _ensure_queue_worker()
+    _ensure_queue_worker("application_queue")
     logger.info("Queued %d session(s) for user %s", len(sessions), user_id)
     return {"sessions": sessions, "queued": len(sessions)}
 

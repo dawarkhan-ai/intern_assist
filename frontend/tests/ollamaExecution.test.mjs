@@ -36,3 +36,55 @@ test('exclusive work runs sequentially and continues after failure', async () =>
   assert.equal(await second, 2)
   assert.deepEqual(events, ['first start', 'first end', 'second'])
 })
+
+test('Ollama work shares one Web Lock across browser consumers', async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const locksByName = new Map()
+  const requestedNames = []
+  const navigatorMock = {
+    locks: {
+      request(name, _options, work) {
+        requestedNames.push(name)
+        const previous = locksByName.get(name) ?? Promise.resolve()
+        let release
+        const slot = new Promise((resolve) => { release = resolve })
+        locksByName.set(name, previous.then(() => slot))
+        return previous.then(async () => {
+          try {
+            return await work()
+          } finally {
+            release()
+          }
+        })
+      },
+    },
+  }
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: navigatorMock,
+  })
+
+  try {
+    let active = 0
+    let maxActive = 0
+    const request = () => runExclusive('http://localhost:11434', async () => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      active -= 1
+    })
+    await Promise.all([request(), request()])
+
+    assert.equal(maxActive, 1)
+    assert.deepEqual(requestedNames, [
+      'intern-assist:ollama:http://localhost:11434',
+      'intern-assist:ollama:http://localhost:11434',
+    ])
+  } finally {
+    if (originalNavigator) {
+      Object.defineProperty(globalThis, 'navigator', originalNavigator)
+    } else {
+      delete globalThis.navigator
+    }
+  }
+})

@@ -354,18 +354,19 @@ working (AI steps are skipped with a warning).
 
 ### 6.4 GPU model usage
 
-The frontend serializes its Ollama chat requests and requests
-`keep_alive: 0` so the model can unload after each response. Before each
-chat it checks `/api/ps` and waits for the user to retry if a different
-GPU-loaded model is present. The Models tab shows the GPU-loaded models
-reported by Ollama. A failed GPU check prevents the chat request.
+The frontend serializes its Ollama chat requests across tabs on the same
+origin and requests `keep_alive: 0` so the model can unload after each
+response. Before each chat it checks `/api/ps` and waits for the user to
+retry if a different GPU-loaded model is present. The Models tab shows
+the GPU-loaded models reported by Ollama. A failed GPU check prevents the
+chat request.
 
-Web Locks coordinate tabs on the same origin where supported. Browsers
-without Web Locks serialize requests within each tab only. Other
-applications can still send requests to Ollama. For a server-wide limit,
-set `OLLAMA_MAX_LOADED_MODELS=1` before starting Ollama and restart it.
-See the [Ollama FAQ](https://docs.ollama.com/faq) for server settings and
-the [running-models API](https://docs.ollama.com/api/ps) for reported fields.
+Web Locks coordinate tabs on the same origin; browsers without Web Locks
+serialize requests within each tab only. Other applications can still
+send requests to Ollama. For a server-wide limit, set
+`OLLAMA_MAX_LOADED_MODELS=1` before starting Ollama and restart it. See
+the [Ollama FAQ](https://docs.ollama.com/faq) for server settings and the
+[running-models API](https://docs.ollama.com/api/ps) for reported fields.
 Unloading after each request can increase model reload time.
 
 ### 6.5 How the run-time inference works (AI bridge)
@@ -390,9 +391,12 @@ never lose their consumer.
 
 ### Queue robustness notes (recent fixes)
 
-* `POST /applications` (single run) now goes through the SAME
-  one-at-a-time worker queue as `/applications/batch` — a direct start
-  used to open a second browser while a queued run was still automating.
+* Job eligibility checks and Application Queue runs use separate
+  one-at-a-time workers. An eligible job can start applying while the Job
+  Queue continues filtering the remaining jobs; Ollama requests are
+  serialized in the browser across both workers.
+* `POST /applications` (single run) goes through the same one-at-a-time
+  Application Queue worker as `/applications/batch`.
 * Live sessions are ownership-checked in the API too (403 for anyone
   who is not the run's owner), not only the persisted history rows.
 * Cancelling a run is honoured while the form is actively being filled
@@ -419,6 +423,10 @@ never lose their consumer.
   the next poll (and surfaced as an error card), and starting a new
   batch MERGES into the tracked queue instead of dropping still-running
   sessions from tracking.
+* A run is only marked completed after the final Submit click is observed
+  and the portal leaves the application form. Refreshes and page changes
+  trigger a fresh scrape/parse/fill iteration; a delayed Apply popup is
+  awaited instead of filling the original job listing.
 
 If the tab is closed or the local AI is down, the task times out
 (`AI_BRIDGE_TIMEOUT_SECONDS`, default 180 s) and the run skips the AI

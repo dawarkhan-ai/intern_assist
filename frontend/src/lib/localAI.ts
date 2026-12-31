@@ -39,16 +39,17 @@ export interface LocalAIStatus {
 }
 
 async function isModelPulled(model: string): Promise<boolean> {
-  try {
-    const show = await fetch(`${OLLAMA_URL}/api/show`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model }),
-    })
-    return show.ok
-  } catch {
-    return false
+  const show = await fetch(`${OLLAMA_URL}/api/show`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model }),
+    signal: AbortSignal.timeout(5000),
+  })
+  if (show.status === 404) return false
+  if (!show.ok) {
+    throw new Error(`Ollama answered HTTP ${show.status} while checking model ${model}.`)
   }
+  return true
 }
 
 /** GET / → "Ollama is running", then /api/show for each selected model. */
@@ -66,13 +67,16 @@ export async function checkLocalAI(modelsToCheck?: string[]): Promise<LocalAISta
   const primaryModel = uniqueModels[0] ?? selected.resumeParsing
 
   try {
-    const res = await fetch(`${OLLAMA_URL}/`, { method: 'GET' })
+    const res = await fetch(`${OLLAMA_URL}/`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(5000),
+    })
     if (!res.ok) {
       return {
         reachable: false,
         model: primaryModel,
         url: OLLAMA_URL,
-        detail: `Ollama answered HTTP ${res.status} — is it running?`,
+        detail: `Ollama answered HTTP ${res.status} — check that Ollama is running at ${OLLAMA_URL}.`,
       }
     }
     const text = await res.text()
@@ -126,15 +130,16 @@ export async function checkLocalAI(modelsToCheck?: string[]): Promise<LocalAISta
       gpuModels,
       gpuCheckError,
     }
-  } catch {
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
     return {
       reachable: false,
       model: primaryModel,
       url: OLLAMA_URL,
       detail:
-        `Ollama is not reachable at ${OLLAMA_URL}. ` +
-        'Is Ollama running on this computer? (Remote frontend? Set ' +
-        'OLLAMA_ORIGINS="*" on the machine running Ollama.)',
+        `Ollama check failed at ${OLLAMA_URL}: ${reason}. ` +
+        'Confirm Ollama is running and that its CORS origins allow this app. ' +
+        'See the Local AI Setup section in README for CORS configuration.',
     }
   }
 }

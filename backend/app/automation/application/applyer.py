@@ -34,9 +34,10 @@ def run_application_flow(page, candidate_profile, logger,
             # closes the browser instead of pausing again on the next
             # loop iteration (the old loop swallowed this and kept the
             # Chrome window open forever on a cancelled run).
-            interact_cb(message)
+            return interact_cb(message)
         else:
             input(message)
+        return None
 
     # Model for the AI field mapper (None = default qwen3.5:2b-q4_K_M).
     ai_model = model or "qwen3.5:2b-q4_K_M"
@@ -100,11 +101,10 @@ def run_application_flow(page, candidate_profile, logger,
             return candidate
         return page if _alive(page) else None
 
-    # NEW — has any page of this flow shown a form so far? Used to tell
-    # "the form disappeared" (the usual post-Submit confirmation, which
-    # should FINISH the run) from "there was never a form here" (the
-    # old behaviour — pause for the user to look at the page).
+    # A form's disappearance only means completion when a Submit click
+    # was observed in the shared browser.
     saw_form = False
+    submit_clicked = False
 
     for page_no in range(1, max_pages + 1):
         # NEW — honour a cancel while the flow is ACTIVELY filling. The
@@ -120,14 +120,12 @@ def run_application_flow(page, candidate_profile, logger,
 
             if page is None:
                 # Every tab of the application window is gone. Mid-flow
-                # that means the portal closed the form — typically right
-                # after the user clicked Submit in the shared browser.
-                # Treat it as submitted instead of pausing forever on a
-                # page that no longer exists.
-                if saw_form:
+                # that means the portal closed the form. Only treat that
+                # as completion when the watcher observed an actual Submit
+                # click; a tab close or any other transition is not enough.
+                if saw_form and submit_clicked:
                     logger.info(
-                        "Application tab closed after the form — treating "
-                        "the application as submitted.")
+                        "Application tab closed after a detected Submit click.")
                     return True
                 _pause(
                     "The application tab was closed. Open the form again "
@@ -144,12 +142,9 @@ def run_application_flow(page, candidate_profile, logger,
                 parsed_output["buttons"]["next"]
                 or parsed_output["buttons"]["submit"]
             ):
-                # NEW — a form we already worked on, and now it is gone
-                # with no Next/Submit left: the regular shape of a
-                # post-Submit confirmation page. Give a still-loading
-                # page one re-check, then FINISH the run — pausing here
-                # again would ask the user to "press Resume" for an
-                # application they already submitted.
+                # A post-submit confirmation page has no form or
+                # Next/Submit buttons. Give a still-loading page one
+                # re-check, but require the Submit-click signal.
                 if saw_form:
                     try:
                         page.wait_for_timeout(3000)
@@ -160,15 +155,22 @@ def run_application_flow(page, candidate_profile, logger,
                         parsed_output["buttons"]["next"]
                         or parsed_output["buttons"]["submit"]
                     ):
+                        if submit_clicked:
+                            logger.info(
+                                "Form closed after a detected Submit click.")
+                            return True
                         logger.info(
-                            "Form and Next/Submit buttons are gone — the "
-                            "application looks submitted. Finishing.")
-                        return True
+                            "Form disappeared without a detected Submit click; "
+                            "not marking the application as submitted.")
                 _pause(
                     "No form or Next/Submit button found on this page. "
                     "Check it manually, then press Enter (abort: Ctrl+C)..."
                 )
                 continue
+            if submit_clicked:
+                # The form is still present, so the click did not complete
+                # the submission (for example, client-side validation).
+                submit_clicked = False
             saw_form = True
 
             # 2. Field matching — rule_map first, AI mapper for the rest.
@@ -242,15 +244,17 @@ def run_application_flow(page, candidate_profile, logger,
 
             # 4. Final application page — stop and hand over to the user.
             if parsed_output["buttons"]["submit"]:
-                _pause(
+                action = _pause(
                     "Final application page detected. "
                     "Review everything and submit manually. "
                     "Press Enter after completion..."
                 )
-                logger.info(
-                    "Application workflow finished (final review by user)."
-                )
-                return True
+                if action == "submit":
+                    submit_clicked = True
+                    logger.info(
+                        "Submit click detected — checking the portal response."
+                    )
+                continue
 
             # 5. Mandatory field status
             if status == 0:

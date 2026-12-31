@@ -27,6 +27,7 @@ export interface RunResult {
   reason?: string | null
   pages_filled: number
   final_review: boolean
+  submitted?: boolean
   stopped?: string
   /** True when the eligibility check was skipped (local AI unavailable
    *  — the skip verdict). Skipped checks are NOT auto-forwarded into

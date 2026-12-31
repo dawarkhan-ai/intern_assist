@@ -43,6 +43,7 @@ CHANGED (browser lifecycle — the three long-standing browser bugs):
 import json
 import os
 import socket
+import time
 
 from playwright.sync_api import sync_playwright
 
@@ -128,12 +129,11 @@ def _make_interact_cb(session_id: str, cdp_port: int | None):
 
     NEW — auto-continue: with a CDP port, a ManualActionWatcher observes
     the shared browser during the pause. When the user's Next/Submit
-    click (or the form page changing) is detected, the watcher resumes
-    the session by itself — pressing Resume is only the manual fallback.
-    A false trigger is harmless: the flow re-scrapes the current page
-    and pauses again if the work is not actually done.
+    click or page change is detected, the watcher resumes the session
+    by itself — pressing Resume is only the manual fallback. The callback
+    returns "submit" only when the watcher observed that specific click.
     """
-    def interact(message: str) -> None:
+    def interact(message: str) -> str | None:
         store.pause_for_manual_action(session_id, message)
         logger.info("Manual action needed (session %s): %s", session_id, message)
         watcher = None
@@ -154,6 +154,7 @@ def _make_interact_cb(session_id: str, cdp_port: int | None):
                 f"No manual action within {MANUAL_PAUSE_TIMEOUT_SECONDS}s — "
                 "run aborted."
             )
+        return watcher.action if watcher is not None else None
     return interact
 
 
@@ -167,44 +168,47 @@ def _close_quietly(resource, label: str) -> None:
         logger.warning("Could not close %s: %s", label, exc)
 
 
-def _switch_to_application_page(context, page, logger):
+def _switch_to_application_page(
+    context, page, logger, original_url=None, apply_clicked=True
+):
     """After the Apply click the application form often opens in a NEW
-    tab (``target="_blank"`` / window.open). The old flow kept scraping
-    the ORIGINAL job-listing page, so the first application page never
-    got filled. Give the tab a moment, pick it up (skipping blank
-    pop-ups), wait for it to load and return the page to continue on.
+    tab (``target="_blank"`` / window.open). Wait for delayed pop-ups
+    instead of scraping the job listing after a short fixed delay.
     """
-    try:
-        page.wait_for_timeout(1500)
-    except Exception:  # noqa: BLE001 — page may be mid-navigation
-        pass
-
-    try:
-        pages = context.pages
-    except Exception:  # noqa: BLE001
+    if not apply_clicked:
         return page
-
-    others = [p for p in pages if p is not page]
-    if not others:
-        return page  # same-tab navigation (or overlay) — keep the page
-
-    # Pick the NEWEST tab that is a real page (not about:blank and not a
-    # still-blank pre-navigation popup). Iterating newest-first with a
-    # small settle wait per candidate makes slow portals work too.
     new_page = None
-    for candidate in reversed(others):
+    for _ in range(40):
         try:
-            candidate.wait_for_load_state(
-                "domcontentloaded", timeout=8000)
-        except Exception:  # noqa: BLE001 — slow portal, continue anyway
-            pass
-        url = (candidate.url or "").strip()
-        if url and not url.startswith("about:"):
-            new_page = candidate
+            pages = context.pages
+        except Exception:  # noqa: BLE001
+            return page
+
+        for candidate in reversed(pages):
+            if candidate is page:
+                continue
+            try:
+                url = (candidate.url or "").strip()
+            except Exception:  # noqa: BLE001 — tab may be closing
+                continue
+            if url and not url.startswith("about:"):
+                new_page = candidate
+                break
+
+        if new_page is not None:
             break
+        try:
+            if original_url and page.url != original_url:
+                return page
+        except Exception:  # noqa: BLE001 — original tab may be closing
+            pass
+        try:
+            page.wait_for_timeout(250)
+        except Exception:  # noqa: BLE001 — page may be mid-navigation
+            time.sleep(0.25)
 
     if new_page is None:
-        return page
+        return page  # same-tab navigation or an in-page application form
 
     try:
         new_page.wait_for_load_state("domcontentloaded", timeout=20000)
@@ -414,7 +418,7 @@ def run_job_application(url: str, session_id: str | None = None,
         interact_cb = _make_interact_cb(session_id, cdp_port)
 
     summary = {"url": url, "eligible": None, "pages_filled": 0,
-               "final_review": False}
+               "final_review": False, "submitted": False}
 
     try:
         with sync_playwright() as p:
@@ -600,7 +604,9 @@ def run_job_application(url: str, session_id: str | None = None,
                 #    A failed click must NOT be walked silently: the flow
                 #    would scrape the job listing (no form) and the first
                 #    application page never filled.
+                listing_url = page.url
                 clicked = click_apply_button(page, web_data["apply_actions"])
+                manual_apply_action = None
                 if clicked:
                     logger.info("Apply button clicked.")
                 else:
@@ -609,7 +615,7 @@ def run_job_application(url: str, session_id: str | None = None,
                         "the user."
                     )
                     if interact_cb is not None:
-                        interact_cb(
+                        manual_apply_action = interact_cb(
                             "The Apply button could not be clicked "
                             "automatically. Click it yourself in the browser "
                             "window, then press Resume."
@@ -620,7 +626,13 @@ def run_job_application(url: str, session_id: str | None = None,
                 # "follows" back onto it (that was why the first
                 # application page never got filled).
                 listing_page = page
-                page = _switch_to_application_page(context, page, logger)
+                page = _switch_to_application_page(
+                    context, page, logger,
+                    original_url=listing_url,
+                    apply_clicked=(
+                        clicked or manual_apply_action is not None
+                    ),
+                )
 
                 # The resume PDF (user's stored BYTEA version when user_id is
                 # given, legacy file otherwise) is only needed when a form has
@@ -634,7 +646,7 @@ def run_job_application(url: str, session_id: str | None = None,
                     # runs that never upload it.
                     logger.warning("%s — resume upload will be skipped.", exc)
                     resume_path = None
-                run_application_flow(
+                submitted = run_application_flow(
                     page,
                     candidate_profile,
                     logger,
@@ -654,8 +666,14 @@ def run_job_application(url: str, session_id: str | None = None,
                         if session_id else None
                     ),
                 )
+                summary["submitted"] = submitted
                 summary["final_review"] = True
-                logger.info("Application flow finished at the Submit step.")
+                if not submitted:
+                    raise RuntimeError(
+                        "Application flow stopped before a Submit button click "
+                        "was detected."
+                    )
+                logger.info("Application Submit click detected.")
 
             finally:
                 # 6. Resources cleanup — EVERY exit path (success, cancel,
@@ -680,7 +698,7 @@ def run_job_application(url: str, session_id: str | None = None,
             store.update_session(
                 session_id,
                 status=COMPLETED,
-                message="Form filled — final review and Submit are yours.",
+                message="Application Submit button clicked — check the portal confirmation.",
                 result=summary,
             )
         return summary
