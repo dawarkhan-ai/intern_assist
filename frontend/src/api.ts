@@ -26,7 +26,10 @@ import type {
   User,
 } from './types'
 
-const API_URL: string = import.meta.env.VITE_API_URL ?? 'http://localhost:8000'
+const API_URL: string = (
+  (import.meta.env.VITE_API_URL as string | undefined)?.trim() ||
+  'http://localhost:8000'
+).replace(/\/+$/, '')
 
 export class ApiError extends Error {
   status: number

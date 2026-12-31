@@ -267,6 +267,9 @@ def ai_map(remaining_fields, candidate_profile,
 
         for option in options:
 
+            if not isinstance(option, dict):
+                option = {"value": option, "label": option}
+
             if option.get("disabled"):
                 continue
 

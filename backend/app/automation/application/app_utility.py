@@ -1145,7 +1145,7 @@ def _apply_action_selectors(action):
     # 4. Text — the tag's own engine first, then the generic tags.
     text = str(action.get("text") or "").strip()
     if text and len(text) <= 40:
-        safe = text.replace("\n", " ")
+        safe = _css_attr_escape(text.replace("\n", " "))
         for engine_tag in ([tag] if tag in ("button", "a") else []):
             selectors.append(f'{engine_tag}:has-text("{safe}")')
         selectors.extend([

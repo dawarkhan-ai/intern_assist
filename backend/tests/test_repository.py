@@ -85,6 +85,14 @@ class RepositoryProfileTests(unittest.TestCase):
         self.assertEqual(stored["summary"], "Standalone summary")
         self.assertEqual(stored["skills"], ["FastAPI"])
 
+    def test_top_level_summary_overrides_case_variant_personal_summary(self):
+        stored = repository.store_profile(self.user_id, {
+            "personal_information": {"full_name": "Aarav", "Summary": "Old"},
+            "summary": "New summary",
+        })
+        self.assertEqual(stored["summary"], "New summary")
+        self.assertEqual(stored["personal_information"]["summary"], "New summary")
+
     def test_record_evaluation_rejects_bool_matching_score(self):
         repository.record_evaluation(
             self.user_id,

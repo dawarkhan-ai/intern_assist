@@ -275,10 +275,11 @@ def fill(page, mapped_output, resume_path=None, config=None):
         locator.click()
 
         controls = locator.get_attribute("aria-controls")
+        safe_controls = _attr_escape(controls) if controls else None
 
-        if controls:
+        if safe_controls:
 
-            popup = page.locator(f'[id="{controls}"]').first
+            popup = page.locator(f'[id="{safe_controls}"]').first
 
         else:
             # Select2-style widgets expose no aria-controls; their
@@ -293,10 +294,10 @@ def fill(page, mapped_output, resume_path=None, config=None):
             if popup.count() == 0 or not popup.is_visible():
                 raise RuntimeError("Custom dropdown has no aria-controls")
 
-        if not popup.is_visible():
+        if safe_controls and not popup.is_visible():
 
             toggle = page.locator(
-                f'button[aria-controls="{controls}"]'
+                f'button[aria-controls="{safe_controls}"]'
             )
 
             if toggle.count():

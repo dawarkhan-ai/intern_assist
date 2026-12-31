@@ -539,6 +539,7 @@ class VncManager:
         vnc = self._vnc_procs.pop(session_id, None)
         self._last_error.pop(session_id, None)
         self._last_heal.pop(session_id, None)
+        self._active_viewers.pop(session_id, None)
         if vnc is not None:
             vnc.stop()
         if xvfb is not None:

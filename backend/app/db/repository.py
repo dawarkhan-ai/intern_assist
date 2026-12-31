@@ -427,6 +427,9 @@ def store_profile(user_id: str | uuid.UUID, profile: dict) -> dict | None:
             if isinstance(personal, dict):
                 merged_personal = dict(personal)
                 if has_top_summary:
+                    for existing_key in list(merged_personal.keys()):
+                        if str(existing_key).strip().lower() in ("summary", "about"):
+                            merged_personal.pop(existing_key, None)
                     merged_personal["summary"] = profile.get("summary")
                 _write_profile_personal(db, uid, merged_personal)
             else:

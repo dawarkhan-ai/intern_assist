@@ -109,6 +109,26 @@ class FieldMappingTests(unittest.TestCase):
         self.assertTrue(rules["fields"][0]["manual_required"])
         self.assertIsNone(rules["fields"][0]["value"])
 
+    def test_apply_action_selectors_escape_quotes_and_backslashes(self):
+        from app.automation.application.app_utility import _apply_action_selectors
+
+        selectors = _apply_action_selectors({
+            "tag": "button",
+            "text": 'Apply to "Acme" \\ HQ',
+        })
+        self.assertIn('button:has-text("Apply to \\"Acme\\" \\\\ HQ")', selectors)
+
+    def test_ai_map_handles_string_dropdown_options(self):
+        field = {
+            "id": "email_choice",
+            "label": "Email",
+            "type": "select",
+            "options": ["a@example.com", "b@example.com"],
+        }
+        profile = {"personal_information": {"email": "a@example.com"}}
+        result = ai_map({"fields": [field]}, profile)
+        self.assertEqual(result["fields"][0]["value"], "a@example.com")
+
 
 if __name__ == "__main__":
     unittest.main()

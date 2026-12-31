@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { API_URL, api } from './api'
 import { useAuth } from './useAuth'
 import { useRun } from './hooks/useRun'
@@ -30,6 +30,7 @@ function AIBridgeRelay({ runId }: { runId: string }) {
 
 export default function App() {
   const { user, isInitializing, logout } = useAuth()
+  const queryClient = useQueryClient()
   const [tab, setTab] = useState<Tab>('run')
 
   const {
@@ -134,10 +135,15 @@ export default function App() {
       failedForwardIdsRef.current.clear()
       setHasForwardFailure(false)
       setSendQueueError(null)
+      // Drop all user-scoped cached queries so the next user who signs
+      // in on this tab never briefly sees the previous user's data.
+      queryClient.removeQueries({
+        predicate: (query) => query.queryKey[0] !== 'health',
+      })
     }
     window.addEventListener('intern-assist:logout', onLogout)
     return () => window.removeEventListener('intern-assist:logout', onLogout)
-  }, [])
+  }, [queryClient])
   const activeRunId = run?.id ?? null
   const activeRunStatus = run?.status ?? null
   // The timer below must not clobber a run the user opened themselves
@@ -430,7 +436,7 @@ export default function App() {
                     })
                     .then((data) => {
                       const ids = data.sessions.map((s) => s.id)
-                      setJobQueueIds((prev) => [...prev, ...ids])
+                      setJobQueueIds((prev) => Array.from(new Set([...prev, ...ids])))
                       setSendQueueError(null)
                     })
                     .catch((err: Error) => setSendQueueError(err.message))

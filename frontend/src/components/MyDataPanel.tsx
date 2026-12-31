@@ -156,7 +156,7 @@ export default function MyDataPanel() {
       a.href = url
       a.download = currentResume?.filename ?? 'resume.pdf'
       a.click()
-      URL.revokeObjectURL(url)
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Download failed.')
     }
